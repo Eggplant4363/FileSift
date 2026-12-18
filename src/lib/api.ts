@@ -25,3 +25,27 @@ export function getPipelineStatus(): Promise<PipelineStatus> {
 export function getRecentRecords(limit = 50): Promise<LedgerRecord[]> {
 	return invoke<LedgerRecord[]>("recent_records", { limit });
 }
+
+export function listReviewQueue(limit = 50): Promise<LedgerRecord[]> {
+	return invoke<LedgerRecord[]>("list_review_queue", { limit });
+}
+
+/** 采纳审核建议：按台账建议归档，可覆写类目与文件名。返回归档路径。 */
+export function approveReview(id: number, category?: string, newName?: string): Promise<string> {
+	return invoke<string>("approve_review", { id, category, newName });
+}
+
+/** 留在收件箱：不移动文件。 */
+export function rejectReview(id: number): Promise<void> {
+	return invoke<void>("reject_review", { id });
+}
+
+/** 撤销归档：把文件移回原路径。返回恢复后的路径。 */
+export function undoArchive(id: number): Promise<string> {
+	return invoke<string>("undo_archive", { id });
+}
+
+/** 探测本地模型是否在线。 */
+export function checkModel(): Promise<boolean> {
+	return invoke<boolean>("check_model");
+}

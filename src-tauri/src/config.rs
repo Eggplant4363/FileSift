@@ -19,6 +19,10 @@ fn default_endpoint() -> String {
     "http://127.0.0.1:8080".to_string()
 }
 
+fn default_model_name() -> String {
+    "Qwen4-35B-A3B".to_string()
+}
+
 fn default_threshold() -> f64 {
     0.85
 }
@@ -93,6 +97,9 @@ pub struct ModelConfig {
     /// OpenAI 兼容接口基地址，如 http://127.0.0.1:8080
     #[serde(default = "default_endpoint")]
     pub endpoint: String,
+    /// 模型名（/v1/models 返回的 id）。
+    #[serde(default = "default_model_name")]
+    pub model: String,
     /// 置信度不低于该值的文件自动归档，其余进审核队列。
     #[serde(default = "default_threshold")]
     pub auto_threshold: f64,
@@ -105,6 +112,7 @@ impl Default for ModelConfig {
     fn default() -> Self {
         Self {
             endpoint: default_endpoint(),
+            model: default_model_name(),
             auto_threshold: default_threshold(),
             max_batch: default_max_batch(),
         }
@@ -186,6 +194,34 @@ fn default_categories() -> Vec<Category> {
     ]
 }
 
+/// 按节点名序列在类目树中查找完整路径；未找到返回 None。
+pub fn find_category_path(categories: &[Category], parts: &[&str]) -> Option<String> {
+    let mut nodes = categories;
+    let mut path = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let node = nodes.iter().find(|n| n.name.trim() == part)?;
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(node.name.trim());
+        if i + 1 == parts.len() {
+            return Some(path);
+        }
+        nodes = &node.children;
+    }
+    None
+}
+
+/// 类目路径（/ 分隔）是否存在于类目树。
+pub fn category_exists(categories: &[Category], path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    find_category_path(categories, &parts).is_some()
+}
+
 /// 保存前的业务校验（库根必填；阈值与批量上限需合法）。
 pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if cfg.library_root.trim().is_empty() {
@@ -259,6 +295,7 @@ mod tests {
         assert_eq!(cfg.categories[3].name, "90-归档");
         assert!(cfg.categories[3].children.is_empty());
         assert_eq!(cfg.model.endpoint, "http://127.0.0.1:8080");
+        assert_eq!(cfg.model.model, "Qwen4-35B-A3B");
         assert_eq!(cfg.model.auto_threshold, 0.85);
         assert_eq!(cfg.model.max_batch, 5);
         assert_eq!(cfg.openviking.base_url, "http://10.10.1.8:1933");
@@ -327,6 +364,7 @@ mod tests {
         assert_eq!(cfg.categories.len(), 4);
         assert!(cfg.inbox_folders.is_empty());
         assert_eq!(cfg.model.endpoint, "http://127.0.0.1:8080");
+        assert_eq!(cfg.model.model, "Qwen4-35B-A3B");
         assert_eq!(cfg.model.auto_threshold, 0.85);
         assert_eq!(cfg.model.max_batch, 5);
         assert_eq!(cfg.openviking.base_url, "http://10.10.1.8:1933");
@@ -340,6 +378,7 @@ mod tests {
         fs::write(&path, r#"{"model": {"endpoint": "http://example"}}"#).unwrap();
         let cfg = load_from(&path).unwrap();
         assert_eq!(cfg.model.endpoint, "http://example");
+        assert_eq!(cfg.model.model, "Qwen4-35B-A3B");
         assert_eq!(cfg.model.auto_threshold, 0.85);
     }
 
@@ -361,5 +400,28 @@ mod tests {
 
         cfg.model.max_batch = 0;
         assert!(validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn category_path_lookup() {
+        let tree = default_categories();
+        assert_eq!(
+            find_category_path(&tree, &["10-项目"]).as_deref(),
+            Some("10-项目")
+        );
+        assert_eq!(
+            find_category_path(&tree, &["10-项目", "Basalt"]).as_deref(),
+            Some("10-项目/Basalt")
+        );
+        assert_eq!(
+            find_category_path(&tree, &["30-资料", "安装包"]).as_deref(),
+            Some("30-资料/安装包")
+        );
+        assert_eq!(find_category_path(&tree, &["10-项目", "不存在"]), None);
+        assert_eq!(find_category_path(&tree, &["不存在"]), None);
+        assert_eq!(find_category_path(&tree, &[]), None);
+        assert!(category_exists(&tree, "20-知识/技术文章"));
+        assert!(!category_exists(&tree, "20-知识/不存在"));
+        assert!(!category_exists(&tree, ""));
     }
 }

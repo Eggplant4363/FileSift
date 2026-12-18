@@ -1,6 +1,6 @@
 [package]
 name = "filesift"
-version = "0.1.1"
+version = "0.1.2"
 description = "大模型驱动的文件分类归档助手"
 authors = ["orris"]
 edition = "2024"
@@ -32,6 +32,7 @@ notify = "9.0.0"
 sha2 = "0.11.3"
 encoding_rs = "0.8.44"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json"] }
 
 [dev-dependencies]
 tempfile = "3"

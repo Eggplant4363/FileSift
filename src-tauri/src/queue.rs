@@ -1,16 +1,20 @@
-//! 串行处理队列：稳定检测 → SHA256 → 文本提取 → 台账入库。
+//! 串行处理队列：稳定检测 → SHA256 → 文本提取 → 规则/LLM 分类 → 分流归档。
 //!
-//! 本地模型 max-running=1，M3 起所有 LLM 调用都经本队列串行执行；
-//! 规则命中的文件（M3+）不经过模型，快慢分流。
+//! 本地模型 max-running=1，所有 LLM 调用都经本队列串行执行；
+//! 规则命中的文件不经过模型，快慢分流（DESIGN.md ④⑤⑥⑦）。
+//! 模型不可用时文件转入 waiting_model，工作线程空闲时每 30 秒自动重试。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::config::InboxFolder;
+use crate::classifier::{self, ClassifyInput};
+use crate::config::AppConfig;
 use crate::extractor;
-use crate::store::Store;
+use crate::filer;
+use crate::rules;
+use crate::store::{ClassifyFields, STATUS_WAITING_MODEL, Store};
 use crate::watcher::Detected;
 
 /// 大小稳定检测的采样间隔与采样次数。
@@ -18,6 +22,10 @@ const STABLE_INTERVAL: Duration = Duration::from_millis(400);
 const STABLE_SAMPLES: usize = 5;
 /// 哈希分块大小。
 const HASH_CHUNK: usize = 64 * 1024;
+/// waiting_model 文件的空闲重试间隔。
+pub const MODEL_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+/// 单次重试的最大文件数。
+const MODEL_RETRY_BATCH: usize = 50;
 
 /// 文件大小是否已稳定（不在写入中）。文件消失返回 false。
 pub fn wait_stable(path: &Path) -> bool {
@@ -64,8 +72,21 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// 处理单个检测到的文件：大小过滤 → 稳定检测 → 哈希 → 提取 → 入库。
-pub fn process_item(item: &Detected, inboxes: &[InboxFolder], store: &Store) {
+/// 类目路径 → 库内目录（如 library_root/10-项目/Basalt）。
+pub fn category_dir(library_root: &str, category: &str) -> Result<String, String> {
+    let root = library_root.trim();
+    if root.is_empty() {
+        return Err("库根目录未配置".to_string());
+    }
+    let mut p = PathBuf::from(root);
+    for seg in category.split('/').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        p.push(seg);
+    }
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// 处理单个检测到的文件：大小过滤 → 稳定检测 → 哈希 → 提取 → 分类归档。
+pub fn process_item(item: &Detected, cfg: &AppConfig, store: &Store) {
     let path = Path::new(&item.path);
     let name = path
         .file_name()
@@ -74,7 +95,7 @@ pub fn process_item(item: &Detected, inboxes: &[InboxFolder], store: &Store) {
 
     // 收件箱大小过滤（0 = 不限制）。事件触发时文件可能还没写完，
     // 所以大小过滤放在处理时做。
-    if let Some(inbox) = inboxes.iter().find(|i| i.path == item.inbox) {
+    if let Some(inbox) = cfg.inbox_folders.iter().find(|i| i.path == item.inbox) {
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         if inbox.min_size > 0 && size < inbox.min_size {
             log::info!("跳过（小于最小大小）: {name} ({size} B)");
@@ -125,25 +146,198 @@ pub fn process_item(item: &Detected, inboxes: &[InboxFolder], store: &Store) {
     };
 
     // 内容提取。
-    match extractor::extract(path) {
+    let excerpt = match extractor::extract(path) {
         Ok(result) => {
-            let excerpt_len = result.excerpt.as_ref().map(|s| s.chars().count()).unwrap_or(0);
             if let Err(e) = store.mark_extracted(id, &result.kind, result.excerpt.as_deref()) {
                 log::error!("台账更新失败 {name}: {e}");
-            } else {
-                log::info!(
-                    "已处理: {name} → {}（摘要 {excerpt_len} 字符，读取 {} 字节{}）",
-                    result.kind,
-                    result.bytes_read,
-                    if result.truncated { "，已截断" } else { "" }
-                );
+                return;
             }
+            log::info!(
+                "已提取: {name} → {}（摘要 {} 字符，读取 {} 字节{}）",
+                result.kind,
+                result.excerpt.as_ref().map(|s| s.chars().count()).unwrap_or(0),
+                result.bytes_read,
+                if result.truncated { "，已截断" } else { "" }
+            );
+            result.excerpt
         }
         Err(e) => {
             log::warn!("提取失败 {name}: {e}");
             if let Err(e2) = store.mark_error(id, &e) {
                 log::error!("台账更新失败 {name}: {e2}");
             }
+            return;
+        }
+    };
+
+    // 分类归档（规则 → LLM → 分流）。
+    classify_and_file(
+        store,
+        cfg,
+        id,
+        &item.path,
+        &name,
+        &ext,
+        meta.len() as i64,
+        excerpt.as_deref(),
+        &item.inbox,
+    );
+}
+
+/// 分类归档：规则先行 → LLM 分类 → 置信度分流（自动归档 / 审核队列 / 等待模型）。
+fn classify_and_file(
+    store: &Store,
+    cfg: &AppConfig,
+    id: i64,
+    source_path: &str,
+    file_name: &str,
+    ext: &str,
+    size: i64,
+    excerpt: Option<&str>,
+    inbox: &str,
+) {
+    // 库根未配置：归档无处可去，直接标记错误（省得白跑模型）。
+    if cfg.library_root.trim().is_empty() {
+        let msg = "库根目录未配置，无法归档（请到设置页设置）";
+        log::error!("{msg}: {file_name}");
+        if let Err(e) = store.mark_error(id, msg) {
+            log::error!("台账更新失败 {file_name}: {e}");
+        }
+        return;
+    }
+
+    // ① 规则先行：命中直接归档，不走模型。
+    if let Some(hit) = rules::apply_rules(file_name, ext, &cfg.categories) {
+        log::info!("规则命中: {file_name} → {}（{}）", hit.category, hit.reason);
+        let fields = ClassifyFields {
+            category: &hit.category,
+            tags: &[],
+            new_name: None,
+            summary: "",
+            confidence: 1.0,
+            reason: &hit.reason,
+        };
+        match archive(store, cfg, id, source_path, file_name, ext, &fields) {
+            Ok(()) => {}
+            Err(e) => {
+                log::error!("规则归档失败 {file_name}: {e}");
+                if let Err(e2) = store.mark_error(id, &e) {
+                    log::error!("台账更新失败 {file_name}: {e2}");
+                }
+            }
+        }
+        return;
+    }
+
+    // ② LLM 分类。
+    let input = ClassifyInput {
+        file_name,
+        ext,
+        size: size.max(0) as u64,
+        source_inbox: inbox,
+        excerpt,
+        categories: &cfg.categories,
+    };
+    match classifier::classify(&cfg.model, &input) {
+        Ok(result) => {
+            let fields = ClassifyFields {
+                category: &result.category,
+                tags: &result.tags,
+                new_name: result.new_name.as_deref(),
+                summary: &result.summary,
+                confidence: result.confidence,
+                reason: &result.reason,
+            };
+            if result.confidence >= cfg.model.auto_threshold {
+                // 高置信 → 自动归档。
+                if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
+                    log::error!("自动归档失败 {file_name}: {e}");
+                    if let Err(e2) = store.mark_error(id, &e) {
+                        log::error!("台账更新失败 {file_name}: {e2}");
+                    }
+                }
+            } else {
+                // 低置信 → 审核队列（文件留在收件箱）。
+                match store.mark_review(id, &fields) {
+                    Ok(()) => log::info!(
+                        "低置信（{:.2}）进审核队列: {file_name} → {}",
+                        result.confidence,
+                        result.category
+                    ),
+                    Err(e) => {
+                        log::error!("写入审核队列失败 {file_name}: {e}");
+                        if let Err(e2) = store.mark_error(id, &e) {
+                            log::error!("台账更新失败 {file_name}: {e2}");
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            // 模型不可用或输出不合法 → 等待模型，空闲时重试。
+            match store.mark_waiting_model(id, &e) {
+                Ok(()) => log::warn!("分类暂缓（等待模型）: {file_name}: {e}"),
+                Err(e2) => log::error!("台账更新失败 {file_name}: {e2}"),
+            }
+        }
+    }
+}
+
+/// 归档：类目路径 → 库内目录，解析目标文件名，移动并写台账。
+fn archive(
+    store: &Store,
+    cfg: &AppConfig,
+    id: i64,
+    source_path: &str,
+    file_name: &str,
+    ext: &str,
+    fields: &ClassifyFields,
+) -> Result<(), String> {
+    let dest_dir = category_dir(&cfg.library_root, fields.category)?;
+    let target_name = filer::resolve_target_name(fields.new_name, file_name, ext);
+    let dest = filer::archive_file(Path::new(source_path), Path::new(&dest_dir), &target_name)?;
+    store.mark_archived(id, fields, &dest.to_string_lossy())?;
+    log::info!(
+        "已归档: {file_name} → {}（{}）",
+        dest.to_string_lossy(),
+        fields.reason
+    );
+    Ok(())
+}
+
+/// 空闲重试：把 waiting_model 的文件重新走分类流程（已提取，不重复提取）。
+pub fn retry_waiting_model(store: &Store, cfg: &AppConfig) {
+    let ids = match store.list_waiting_model(MODEL_RETRY_BATCH) {
+        Ok(ids) => ids,
+        Err(e) => {
+            log::warn!("查询等待模型记录失败: {e}");
+            return;
+        }
+    };
+    if ids.is_empty() {
+        return;
+    }
+    log::info!("重试等待模型的文件: {} 个", ids.len());
+    for id in ids {
+        match store.get(id) {
+            Ok(Some(rec)) => {
+                if rec.status != STATUS_WAITING_MODEL {
+                    continue; // 状态可能已变（如用户已处理）。
+                }
+                classify_and_file(
+                    store,
+                    cfg,
+                    rec.id,
+                    &rec.source_path,
+                    &rec.source_name,
+                    &rec.ext,
+                    rec.size,
+                    rec.excerpt.as_deref(),
+                    &rec.inbox_path,
+                );
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("读取台账失败 id={id}: {e}"),
         }
     }
 }
@@ -151,17 +345,23 @@ pub fn process_item(item: &Detected, inboxes: &[InboxFolder], store: &Store) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::STATUS_EXTRACTED;
+    use crate::config::InboxFolder;
+    use crate::store::{STATUS_ARCHIVED, STATUS_ERROR, STATUS_REVIEW, STATUS_WAITING_MODEL};
     use tempfile::TempDir;
 
-    fn inbox(root: &str) -> InboxFolder {
-        InboxFolder {
-            path: root.to_string(),
-            enabled: true,
-            recursive: false,
-            extensions: Vec::new(),
-            min_size: 0,
-            max_size: 0,
+    /// 测试配置：库根给定，模型端点必然连不上（规则路径不受影响，
+    /// LLM 路径用于验证 waiting_model 流转）。
+    fn test_cfg(lib_root: &str) -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.library_root = lib_root.to_string();
+        cfg.model.endpoint = "http://127.0.0.1:9".to_string();
+        cfg
+    }
+
+    fn detected(path: &str, inbox: &str) -> Detected {
+        Detected {
+            path: path.to_string(),
+            inbox: inbox.to_string(),
         }
     }
 
@@ -191,46 +391,78 @@ mod tests {
     }
 
     #[test]
-    fn process_text_file_records_extraction() {
-        let dir = TempDir::new().unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let path = dir.path().join("report.txt");
-        std::fs::write(&path, "季度报告内容").unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let item = Detected {
-            path: path.to_string_lossy().into_owned(),
-            inbox: root.clone(),
-        };
-
-        process_item(&item, &[inbox(&root)], &store);
-
-        let recent = store.recent(1).unwrap();
-        assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].status, STATUS_EXTRACTED);
-        assert_eq!(recent[0].kind, "text");
-        assert_eq!(recent[0].excerpt.as_deref(), Some("季度报告内容"));
-        assert_eq!(recent[0].source_name, "report.txt");
-        assert_eq!(recent[0].sha256.len(), 64);
+    fn category_dir_joins_segments() {
+        assert_eq!(
+            category_dir(r"D:\库", "20-知识/技术文章").unwrap(),
+            r"D:\库\20-知识\技术文章"
+        );
+        assert_eq!(category_dir(r"D:\库", "10-项目").unwrap(), r"D:\库\10-项目");
+        assert!(category_dir("  ", "10-项目").is_err());
     }
 
     #[test]
-    fn process_binary_file_records_metadata_only() {
+    fn process_rules_hit_archives_without_model() {
+        // .exe → 安装包规则命中 → 直接归档（模型端点连不上也不影响）。
         let dir = TempDir::new().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
-        let path = dir.path().join("setup.exe");
-        std::fs::write(&path, b"MZ\x90\x00fake").unwrap();
+        let src = dir.path().join("setup-tool.exe");
+        std::fs::write(&src, b"MZ\x90\x00fake").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let item = Detected {
-            path: path.to_string_lossy().into_owned(),
-            inbox: root.clone(),
-        };
+        let cfg = test_cfg(&root);
 
-        process_item(&item, &[inbox(&root)], &store);
+        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
 
-        let recent = store.recent(1).unwrap();
-        assert_eq!(recent[0].status, STATUS_EXTRACTED);
-        assert_eq!(recent[0].kind, "metadata");
-        assert_eq!(recent[0].excerpt, None);
+        let rec = store.recent(1).unwrap().remove(0);
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "30-资料/安装包");
+        assert!(rec.reason.contains("安装包规则"));
+        assert!(!src.exists(), "源文件应已被移走");
+        let dest = Path::new(rec.dest_path.as_deref().unwrap());
+        assert!(dest.exists());
+        assert_eq!(
+            dest.parent().unwrap(),
+            Path::new(&root).join("30-资料").join("安装包")
+        );
+    }
+
+    #[test]
+    fn process_text_file_waits_model_when_offline() {
+        // 普通文本 → 无规则命中 → LLM 连不上 → waiting_model（文件不丢）。
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let src = dir.path().join("report.txt");
+        std::fs::write(&src, "季度报告内容").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let cfg = test_cfg(&root);
+
+        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+
+        let rec = store.recent(1).unwrap().remove(0);
+        assert_eq!(rec.status, STATUS_WAITING_MODEL);
+        assert!(rec.error.unwrap_or_default().contains("模型请求失败"));
+        // 摘要已入库（重试时不需要重新提取）。
+        assert_eq!(rec.excerpt.as_deref(), Some("季度报告内容"));
+        assert_eq!(rec.kind, "text");
+        // 文件仍在收件箱（没归档也没丢）。
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn process_empty_library_root_marks_error() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let src = dir.path().join("report.txt");
+        std::fs::write(&src, "内容").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&root);
+        cfg.library_root = "   ".to_string();
+
+        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+
+        let rec = store.recent(1).unwrap().remove(0);
+        assert_eq!(rec.status, STATUS_ERROR);
+        assert!(rec.error.unwrap_or_default().contains("库根"));
+        assert!(src.exists());
     }
 
     #[test]
@@ -240,14 +472,14 @@ mod tests {
         let path = dir.path().join("big.txt");
         std::fs::write(&path, "x".repeat(100)).unwrap();
         let store = Store::open_in_memory().unwrap();
-        let item = Detected {
-            path: path.to_string_lossy().into_owned(),
-            inbox: root.clone(),
-        };
-        let mut ib = inbox(&root);
-        ib.max_size = 10;
+        let mut cfg = test_cfg(&root);
+        cfg.inbox_folders.push(InboxFolder {
+            path: root.clone(),
+            max_size: 10,
+            ..Default::default()
+        });
 
-        process_item(&item, &[ib], &store);
+        process_item(&detected(&path.to_string_lossy(), &root), &cfg, &store);
         assert_eq!(store.counts().unwrap().total, 0);
     }
 
@@ -256,12 +488,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let store = Store::open_in_memory().unwrap();
-        let item = Detected {
-            path: dir.path().join("gone.txt").to_string_lossy().into_owned(),
-            inbox: root.clone(),
-        };
+        let cfg = test_cfg(&root);
 
-        process_item(&item, &[inbox(&root)], &store);
+        process_item(
+            &detected(&dir.path().join("gone.txt").to_string_lossy(), &root),
+            &cfg,
+            &store,
+        );
         assert_eq!(store.counts().unwrap().total, 0);
     }
 
@@ -272,17 +505,65 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "内容").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let item = Detected {
-            path: path.to_string_lossy().into_owned(),
-            inbox: root.clone(),
-        };
+        let cfg = test_cfg(&root);
+        let item = detected(&path.to_string_lossy(), &root);
 
-        process_item(&item, &[inbox(&root)], &store);
-        process_item(&item, &[inbox(&root)], &store);
+        process_item(&item, &cfg, &store);
+        process_item(&item, &cfg, &store);
         let counts = store.counts().unwrap();
         assert_eq!(counts.total, 1);
-        assert_eq!(counts.extracted, 1);
-        // 首次插入时的状态流转：queued → extracted。
-        assert_eq!(store.recent(1).unwrap()[0].status, STATUS_EXTRACTED);
+        assert_eq!(counts.waiting_model, 1);
+    }
+
+    #[test]
+    fn retry_waiting_model_reprocesses_stored_excerpt() {
+        // 模型离线 → waiting_model；重试仍离线 → 保持 waiting_model 且摘要仍在。
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let src = dir.path().join("note.txt");
+        std::fs::write(&src, "重试内容").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let cfg = test_cfg(&root);
+
+        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+        retry_waiting_model(&store, &cfg);
+
+        let rec = store.recent(1).unwrap().remove(0);
+        assert_eq!(rec.status, STATUS_WAITING_MODEL);
+        assert_eq!(rec.excerpt.as_deref(), Some("重试内容"));
+        assert_eq!(store.list_waiting_model(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn statuses_coexist_after_mixed_processing() {
+        // 归档/错误/等待模型三种状态互不干扰（审核路径需要真实模型，由实机验证覆盖）。
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let store = Store::open_in_memory().unwrap();
+        let cfg = test_cfg(&root);
+
+        // 1) 规则命中 → archived。
+        let exe = dir.path().join("tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        process_item(&detected(&exe.to_string_lossy(), &root), &cfg, &store);
+
+        // 2) 库根为空 → error。
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.library_root = String::new();
+        let txt = dir.path().join("x.txt");
+        std::fs::write(&txt, "x").unwrap();
+        process_item(&detected(&txt.to_string_lossy(), &root), &bad_cfg, &store);
+
+        // 3) 模型离线 → waiting_model。
+        let txt2 = dir.path().join("y.txt");
+        std::fs::write(&txt2, "y").unwrap();
+        process_item(&detected(&txt2.to_string_lossy(), &root), &cfg, &store);
+
+        let counts = store.counts().unwrap();
+        assert_eq!(counts.archived, 1);
+        assert_eq!(counts.error, 1);
+        assert_eq!(counts.waiting_model, 1);
+        assert_eq!(counts.total, 3);
+        let _ = STATUS_REVIEW;
     }
 }

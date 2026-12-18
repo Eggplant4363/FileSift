@@ -5,12 +5,17 @@ const { invokeSpy } = vi.hoisted(() => ({ invokeSpy: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeSpy }));
 
 import {
+	approveReview,
+	checkModel,
 	getConfig,
 	getPipelineStatus,
 	getRecentRecords,
 	listFolder,
+	listReviewQueue,
 	readTextPreview,
-	saveConfig
+	rejectReview,
+	saveConfig,
+	undoArchive
 } from "./api";
 import type { AppConfig } from "./types";
 
@@ -19,7 +24,12 @@ function fakeConfig(): AppConfig {
 		library_root: "D:\\FileSift库",
 		inbox_folders: [],
 		categories: [],
-		model: { endpoint: "http://127.0.0.1:8080", auto_threshold: 0.85, max_batch: 5 },
+		model: {
+			endpoint: "http://127.0.0.1:8080",
+			model: "Qwen4-35B-A3B",
+			auto_threshold: 0.85,
+			max_batch: 5
+		},
 		openviking: { base_url: "http://10.10.1.8:1933" }
 	};
 }
@@ -69,10 +79,19 @@ describe("api 命令封装", () => {
 	});
 
 	it("getPipelineStatus 调用 pipeline_status", async () => {
-		invokeSpy.mockResolvedValue({ queued: 0, extracted: 0, error: 0, total: 0 });
+		invokeSpy.mockResolvedValue({
+			queued: 0,
+			extracted: 0,
+			waiting_model: 0,
+			review: 0,
+			archived: 0,
+			undone: 0,
+			error: 0,
+			total: 0
+		});
 		const s = await getPipelineStatus();
 		expect(invokeSpy).toHaveBeenCalledWith("pipeline_status");
-		expect(s.extracted).toBe(0);
+		expect(s.archived).toBe(0);
 	});
 
 	it("getRecentRecords 默认 limit 50 并可透传", async () => {
@@ -81,5 +100,50 @@ describe("api 命令封装", () => {
 		expect(invokeSpy).toHaveBeenCalledWith("recent_records", { limit: 50 });
 		await getRecentRecords(10);
 		expect(invokeSpy).toHaveBeenLastCalledWith("recent_records", { limit: 10 });
+	});
+
+	it("listReviewQueue 默认 limit 50 并可透传", async () => {
+		invokeSpy.mockResolvedValue([]);
+		await listReviewQueue();
+		expect(invokeSpy).toHaveBeenCalledWith("list_review_queue", { limit: 50 });
+		await listReviewQueue(5);
+		expect(invokeSpy).toHaveBeenLastCalledWith("list_review_queue", { limit: 5 });
+	});
+
+	it("approveReview 透传 id 与可选覆写参数", async () => {
+		invokeSpy.mockResolvedValue("D:\\库\\10-项目\\a.txt");
+		const dest = await approveReview(3, "10-项目/Basalt", "a.txt");
+		expect(dest).toBe("D:\\库\\10-项目\\a.txt");
+		expect(invokeSpy).toHaveBeenCalledWith("approve_review", {
+			id: 3,
+			category: "10-项目/Basalt",
+			newName: "a.txt"
+		});
+		await approveReview(4);
+		expect(invokeSpy).toHaveBeenLastCalledWith("approve_review", {
+			id: 4,
+			category: undefined,
+			newName: undefined
+		});
+	});
+
+	it("rejectReview 调用 reject_review", async () => {
+		invokeSpy.mockResolvedValue(undefined);
+		await rejectReview(7);
+		expect(invokeSpy).toHaveBeenCalledWith("reject_review", { id: 7 });
+	});
+
+	it("undoArchive 调用 undo_archive 并返回恢复路径", async () => {
+		invokeSpy.mockResolvedValue("D:\\inbox\\a.txt");
+		const restored = await undoArchive(9);
+		expect(restored).toBe("D:\\inbox\\a.txt");
+		expect(invokeSpy).toHaveBeenCalledWith("undo_archive", { id: 9 });
+	});
+
+	it("checkModel 调用 check_model 返回布尔", async () => {
+		invokeSpy.mockResolvedValue(true);
+		const online = await checkModel();
+		expect(online).toBe(true);
+		expect(invokeSpy).toHaveBeenCalledWith("check_model");
 	});
 });

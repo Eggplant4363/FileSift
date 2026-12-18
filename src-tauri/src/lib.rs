@@ -1,7 +1,10 @@
+mod classifier;
 mod commands;
 mod config;
 mod extractor;
+mod filer;
 mod queue;
+mod rules;
 mod store;
 mod watcher;
 
@@ -10,10 +13,12 @@ use std::sync::Arc;
 
 use tauri::Manager;
 
-/// 管线运行态（Tauri managed）：台账 + 工作线程控制通道。
+/// 管线运行态（Tauri managed）：台账 + 工作线程控制通道 + 运行配置。
 pub struct Pipeline {
     pub store: Arc<store::Store>,
     pub tx_cmd: Sender<watcher::PipelineCmd>,
+    /// 运行配置（保存配置时同步；check_model 等命令读取）。
+    pub cfg: std::sync::Mutex<config::AppConfig>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -55,10 +60,11 @@ pub fn run() {
                 log::error!("配置加载失败，管线以默认配置启动: {e}");
                 config::AppConfig::default()
             });
-            let handle = watcher::spawn_worker(Arc::clone(&store), cfg.inbox_folders);
+            let handle = watcher::spawn_worker(Arc::clone(&store), cfg.clone());
             app.manage(Pipeline {
                 store,
                 tx_cmd: handle.tx_cmd,
+                cfg: std::sync::Mutex::new(cfg),
             });
             // 工作线程句柄随 setup 结束丢弃（detached，进程退出时回收）。
             Ok(())
@@ -69,7 +75,12 @@ pub fn run() {
             commands::list_folder,
             commands::read_text_preview,
             commands::pipeline_status,
-            commands::recent_records
+            commands::recent_records,
+            commands::list_review_queue,
+            commands::approve_review,
+            commands::reject_review,
+            commands::undo_archive,
+            commands::check_model
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

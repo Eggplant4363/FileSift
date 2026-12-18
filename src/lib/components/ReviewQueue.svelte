@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { onDestroy, onMount } from "svelte";
-	import { getRecentRecords } from "$lib/api";
+	import { approveReview, getRecentRecords, rejectReview, undoArchive } from "$lib/api";
 	import { formatSize, formatTime, type LedgerRecord } from "$lib/types";
 
 	let records = $state<LedgerRecord[]>([]);
 	let error = $state("");
 	let loading = $state(false);
+	let busyId = $state<number | null>(null);
+	let actionError = $state("");
 	let timer: ReturnType<typeof setInterval> | undefined = undefined;
 
 	async function load() {
@@ -19,6 +21,51 @@
 		loading = false;
 	}
 
+	/** 行操作：采纳 / 留在收件箱 / 撤销（M3 最小交互；卡片 UI 在 M4）。 */
+	async function runAction(id: number, action: () => Promise<unknown>) {
+		busyId = id;
+		actionError = "";
+		try {
+			await action();
+			await load();
+		} catch (e) {
+			actionError = e instanceof Error ? e.message : String(e);
+		} finally {
+			busyId = null;
+		}
+	}
+
+	function statusInfo(r: LedgerRecord): { label: string; cls: string } {
+		switch (r.status) {
+			case "queued":
+				return { label: "排队", cls: "ok" };
+			case "extracted":
+				return { label: "分类中", cls: "" };
+			case "waiting_model":
+				return { label: "等模型", cls: "warn" };
+			case "review":
+				return { label: "待审核", cls: "" };
+			case "archived":
+				return { label: "已归档", cls: "good" };
+			case "undone":
+				return { label: "已撤销", cls: "ok" };
+			case "kept":
+				return { label: "已留下", cls: "ok" };
+			case "error":
+				return { label: "出错", cls: "err" };
+			default:
+				return { label: r.status, cls: "" };
+		}
+	}
+
+	function note(r: LedgerRecord): string {
+		if (r.error) return r.error;
+		if (r.status === "review")
+			return `建议 ${r.category} · 置信度 ${(r.confidence * 100).toFixed(0)}%`;
+		if (r.status === "archived") return r.reason;
+		return "";
+	}
+
 	onMount(() => {
 		void load();
 		timer = setInterval(() => void load(), 5000);
@@ -30,7 +77,7 @@
 	<div class="head">
 		<h2>管线台账</h2>
 		<span class="muted note"
-			>审核队列卡片 UI 在 M4 到来；当前显示最近 50 条处理记录（5 秒自动刷新）。</span
+			>低置信文件可在此采纳或留下；已归档记录可撤销（卡片 UI 在 M4）。</span
 		>
 		<button class="ghost" onclick={() => void load()} disabled={loading}>
 			{loading ? "加载中…" : "刷新"}
@@ -38,6 +85,9 @@
 	</div>
 	{#if error}
 		<div class="error-banner small">{error}</div>
+	{/if}
+	{#if actionError}
+		<div class="error-banner small">{actionError}</div>
 	{/if}
 	<table class="ledger">
 		<thead>
@@ -48,6 +98,7 @@
 				<th>大小</th>
 				<th>状态</th>
 				<th>说明</th>
+				<th>操作</th>
 			</tr>
 		</thead>
 		<tbody>
@@ -58,22 +109,35 @@
 					<td>{r.kind === "text" ? "文本" : "元数据"}</td>
 					<td class="nowrap">{formatSize(r.size)}</td>
 					<td>
-						<span
-							class="badge"
-							class:ok={r.status === "extracted"}
-							class:err={r.status === "error"}
-							>{r.status === "extracted"
-								? "已处理"
-								: r.status === "error"
-									? "出错"
-									: "排队"}</span
-						>
+						<span class="badge {statusInfo(r).cls}">{statusInfo(r).label}</span>
 					</td>
-					<td class="muted note">{r.error ?? ""}</td>
+					<td class="muted note">{note(r)}</td>
+					<td class="nowrap actions">
+						{#if r.status === "review"}
+							<button
+								disabled={busyId === r.id}
+								onclick={() => void runAction(r.id, () => approveReview(r.id))}
+								>采纳</button
+							>
+							<button
+								disabled={busyId === r.id}
+								onclick={() => void runAction(r.id, () => rejectReview(r.id))}
+								>留下</button
+							>
+						{:else if r.status === "archived"}
+							<button
+								disabled={busyId === r.id}
+								onclick={() => void runAction(r.id, () => undoArchive(r.id))}
+								>撤销</button
+							>
+						{:else}
+							<span class="muted">—</span>
+						{/if}
+					</td>
 				</tr>
 			{:else}
 				<tr>
-					<td colspan="6" class="muted empty-cell">
+					<td colspan="7" class="muted empty-cell">
 						{loading ? "加载中…" : "暂无记录——到「设置」添加收件箱，往里面放个文件试试。"}
 					</td>
 				</tr>
@@ -178,5 +242,27 @@
 		background: transparent;
 		color: var(--danger);
 		border: 1px solid var(--danger);
+	}
+
+	.badge.good {
+		background: transparent;
+		color: #3fb950;
+		border: 1px solid #3fb950;
+	}
+
+	.badge.warn {
+		background: transparent;
+		color: #d29922;
+		border: 1px solid #d29922;
+	}
+
+	.actions {
+		display: flex;
+		gap: 6px;
+	}
+
+	.actions button {
+		padding: 2px 8px;
+		font-size: 12px;
 	}
 </style>

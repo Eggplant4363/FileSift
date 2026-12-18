@@ -8,7 +8,7 @@
 		{ id: "settings", label: "设置" }
 	] as const;
 
-	// 轮询管线状态（轻量计数查询，5 秒一次）。
+	// 轮询管线状态与模型在线探测（5 秒一次）。
 	let timer: ReturnType<typeof setInterval> | undefined = undefined;
 	onMount(() => {
 		void loadStatus();
@@ -30,15 +30,27 @@
 	</nav>
 	<div class="status muted">
 		{#if app.config}
-			监视收件箱 {app.config.inbox_folders.filter((f) => f.enabled).length} 个 ·
+			监视 {app.config.inbox_folders.filter((f) => f.enabled).length} 个 ·
 			{#if app.pipelineStatus}
-				待处理 {app.pipelineStatus.queued} · 已处理 {app.pipelineStatus.extracted}
+				待处理 {app.pipelineStatus.queued} · 已归档 {app.pipelineStatus.archived}
+				{#if app.pipelineStatus.review > 0}
+					· <span class="accent-text">待审核 {app.pipelineStatus.review}</span>
+				{/if}
+				{#if app.pipelineStatus.waiting_model > 0}
+					· <span class="warn-text">等模型 {app.pipelineStatus.waiting_model}</span>
+				{/if}
 				{#if app.pipelineStatus.error > 0}
 					· <span class="err-text">错误 {app.pipelineStatus.error}</span>
 				{/if}
 			{:else}
 				管线状态…
 			{/if}
+			·
+			<span
+				class="dot"
+				class:online={app.modelOnline === true}
+				class:offline={app.modelOnline === false}></span>
+			{app.modelOnline === null ? "模型…" : app.modelOnline ? "模型在线" : "模型离线"}
 			· {app.config.library_root ? "库根已配置" : "⚠ 库根未配置"}
 		{:else}
 			加载中…
@@ -85,5 +97,30 @@
 
 	.err-text {
 		color: var(--danger);
+	}
+
+	.accent-text {
+		color: var(--accent);
+	}
+
+	.warn-text {
+		color: #d29922;
+	}
+
+	.dot {
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--muted);
+		vertical-align: middle;
+	}
+
+	.dot.online {
+		background: #3fb950;
+	}
+
+	.dot.offline {
+		background: var(--danger);
 	}
 </style>

@@ -20,6 +20,8 @@ export interface Category {
 
 export interface ModelConfig {
 	endpoint: string;
+	/** 模型名（/v1/models 返回的 id）。 */
+	model: string;
 	auto_threshold: number;
 	max_batch: number;
 }
@@ -71,6 +73,14 @@ export function joinLibraryPath(root: string, parts: string[]): string {
 export interface PipelineStatus {
 	queued: number;
 	extracted: number;
+	/** 等待模型：模型离线或输出不合法，空闲时自动重试。 */
+	waiting_model: number;
+	/** 待审核（低置信度）。 */
+	review: number;
+	/** 已归档。 */
+	archived: number;
+	/** 归档已撤销。 */
+	undone: number;
 	error: number;
 	total: number;
 }
@@ -91,4 +101,13 @@ export interface LedgerRecord {
 	error: string | null;
 	created_ms: number;
 	updated_ms: number;
+	// ---- M3：分类与归档 ----
+	category: string;
+	tags: string[];
+	new_name: string | null;
+	summary: string;
+	confidence: number;
+	reason: string;
+	dest_path: string | null;
+	archived_ms: number | null;
 }

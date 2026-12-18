@@ -1,4 +1,4 @@
-//! 暴露给前端的 Tauri 命令（M1：配置读写 + 目录浏览 + 文本预览）。
+//! 暴露给前端的 Tauri 命令（M1：配置 + 浏览 + 预览；M3：审核/撤销/模型探测）。
 
 use std::fs;
 use std::io::Read;
@@ -7,8 +7,11 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use crate::classifier;
 use crate::config::{self, AppConfig};
-use crate::store::LedgerRecord;
+use crate::filer;
+use crate::queue;
+use crate::store::{ClassifyFields, LedgerRecord, STATUS_ARCHIVED, STATUS_REVIEW};
 use crate::watcher::PipelineCmd;
 use crate::Pipeline;
 
@@ -37,11 +40,11 @@ pub fn save_config(
         config.inbox_folders.len(),
         config.model.auto_threshold
     );
-    // 热更新管线 watcher（失败不阻塞保存，仅记录）。
-    if let Err(e) = pipeline
-        .tx_cmd
-        .send(PipelineCmd::Reconfigure(config.inbox_folders.clone()))
-    {
+    // 更新管线运行配置并热更新 watcher（失败不阻塞保存，仅记录）。
+    if let Ok(mut guard) = pipeline.cfg.lock() {
+        *guard = config.clone();
+    }
+    if let Err(e) = pipeline.tx_cmd.send(PipelineCmd::Reconfigure(config.clone())) {
         log::warn!("管线重配置命令发送失败: {e}");
     }
     Ok(())
@@ -62,6 +65,111 @@ pub fn recent_records(
     limit: Option<usize>,
 ) -> Result<Vec<LedgerRecord>, String> {
     pipeline.store.recent(limit.unwrap_or(50))
+}
+
+/// 审核队列：待审核记录（低置信度，文件留在收件箱）。
+#[tauri::command]
+pub fn list_review_queue(
+    pipeline: tauri::State<'_, Pipeline>,
+    limit: Option<usize>,
+) -> Result<Vec<LedgerRecord>, String> {
+    pipeline.store.list_by_status(STATUS_REVIEW, limit.unwrap_or(50))
+}
+
+/// 采纳审核建议：按台账中的建议归档，可覆写类目与文件名。
+#[tauri::command]
+pub fn approve_review(
+    pipeline: tauri::State<'_, Pipeline>,
+    id: i64,
+    category: Option<String>,
+    new_name: Option<String>,
+) -> Result<String, String> {
+    let cfg = pipeline
+        .cfg
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|e| format!("配置锁竞争: {e}"))?;
+    let rec = pipeline
+        .store
+        .get(id)?
+        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
+    if rec.status != STATUS_REVIEW {
+        return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
+    }
+    let category = category
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or(rec.category.clone());
+    if !config::category_exists(&cfg.categories, &category) {
+        return Err(format!("类目不存在于类目树: {category}"));
+    }
+    let dest_dir = queue::category_dir(&cfg.library_root, &category)?;
+    let target = filer::resolve_target_name(
+        new_name.as_deref().or(rec.new_name.as_deref()),
+        &rec.source_name,
+        &rec.ext,
+    );
+    let dest = filer::archive_file(
+        Path::new(&rec.source_path),
+        Path::new(&dest_dir),
+        &target,
+    )?;
+    let fields = ClassifyFields {
+        category: &category,
+        tags: &rec.tags,
+        new_name: Some(&target),
+        summary: &rec.summary,
+        confidence: rec.confidence,
+        reason: &rec.reason,
+    };
+    pipeline.store.mark_archived(id, &fields, &dest.to_string_lossy())?;
+    log::info!("审核采纳: {} → {}", rec.source_name, dest.display());
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// 留在收件箱：不移动文件，标记为 kept。
+#[tauri::command]
+pub fn reject_review(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<(), String> {
+    let rec = pipeline
+        .store
+        .get(id)?
+        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
+    if rec.status != STATUS_REVIEW {
+        return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
+    }
+    pipeline.store.mark_kept(id)?;
+    log::info!("留在收件箱: {}", rec.source_name);
+    Ok(())
+}
+
+/// 撤销归档：把文件从库移回原路径。
+#[tauri::command]
+pub fn undo_archive(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<String, String> {
+    let rec = pipeline
+        .store
+        .get(id)?
+        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
+    if rec.status != STATUS_ARCHIVED {
+        return Err(format!(
+            "只有已归档记录可撤销（当前状态: {}）",
+            rec.status
+        ));
+    }
+    let dest = rec.dest_path.as_deref().ok_or("记录缺少归档路径")?;
+    let restored = filer::undo_move(Path::new(dest), Path::new(&rec.source_path))?;
+    pipeline.store.mark_undone(id)?;
+    log::info!("撤销归档: {} → {}", dest, restored.display());
+    Ok(restored.to_string_lossy().into_owned())
+}
+
+/// 探测本地模型是否在线（GET /v1/models，短超时）。
+#[tauri::command]
+pub fn check_model(pipeline: tauri::State<'_, Pipeline>) -> bool {
+    let endpoint = pipeline
+        .cfg
+        .lock()
+        .map(|g| g.model.endpoint.clone())
+        .unwrap_or_default();
+    classifier::check_online(&endpoint)
 }
 
 #[derive(Debug, Serialize)]

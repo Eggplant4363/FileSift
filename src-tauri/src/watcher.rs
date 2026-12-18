@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::config::InboxFolder;
+use crate::config::{AppConfig, InboxFolder};
 use crate::queue::process_item;
 use crate::store::Store;
 
@@ -26,8 +26,8 @@ pub struct Detected {
 /// 管线工作线程的控制命令。
 #[derive(Debug)]
 pub enum PipelineCmd {
-    /// 热更新收件箱配置（重建 watcher）。
-    Reconfigure(Vec<InboxFolder>),
+    /// 热更新完整配置（重建 watcher + 更新模型/类目等运行参数）。
+    Reconfigure(AppConfig),
     /// 退出工作线程。
     Shutdown,
 }
@@ -164,40 +164,46 @@ fn spawn_watcher(inboxes: &[InboxFolder], tx: Sender<Detected>) -> Result<Recomm
     Ok(watcher)
 }
 
-/// 启动管线工作线程：串行处理检测到的文件，支持配置热更新。
-pub fn spawn_worker(store: Arc<Store>, inboxes: Vec<InboxFolder>) -> PipelineHandle {
+/// 启动管线工作线程：串行处理检测到的文件，支持配置热更新与模型空闲重试。
+pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig) -> PipelineHandle {
     let (tx_detected, rx_detected) = channel::<Detected>();
     let (tx_cmd, rx_cmd) = channel::<PipelineCmd>();
 
     let join = std::thread::Builder::new()
         .name("filesift-pipeline".to_string())
         .spawn(move || {
-            let mut inboxes = inboxes;
+            let mut cfg = cfg;
             // watcher 回调持有发送端克隆；重建 watcher 时再克隆一份。
-            let mut watcher = match spawn_watcher(&inboxes, tx_detected.clone()) {
+            let mut watcher = match spawn_watcher(&cfg.inbox_folders, tx_detected.clone()) {
                 Ok(w) => Some(w),
                 Err(e) => {
                     log::error!("{e}");
                     None
                 }
             };
+            // 上次模型重试时间（启动后先等一个周期，避免抢占首屏处理）。
+            let mut last_model_retry = Instant::now();
             loop {
                 // 优先排空检测队列（200ms 时间片），再处理控制命令。
                 let mut idle = false;
                 while !idle {
                     match rx_detected.recv_timeout(Duration::from_millis(200)) {
-                        Ok(item) => process_item(&item, &inboxes, &store),
+                        Ok(item) => process_item(&item, &cfg, &store),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => idle = true,
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
                 match rx_cmd.try_recv() {
                     Ok(PipelineCmd::Reconfigure(new)) => {
-                        log::info!("管线重配置: 收件箱 {} 个", new.len());
-                        inboxes = new;
+                        log::info!(
+                            "管线重配置: 收件箱 {} 个, 库根 '{}'",
+                            new.inbox_folders.len(),
+                            new.library_root
+                        );
+                        cfg = new;
                         // 先显式停止旧监视，再重建。
                         drop(watcher.take());
-                        watcher = match spawn_watcher(&inboxes, tx_detected.clone()) {
+                        watcher = match spawn_watcher(&cfg.inbox_folders, tx_detected.clone()) {
                             Ok(w) => Some(w),
                             Err(e) => {
                                 log::error!("{e}");
@@ -211,6 +217,11 @@ pub fn spawn_worker(store: Arc<Store>, inboxes: Vec<InboxFolder>) -> PipelineHan
                         return;
                     }
                     Err(_) => {}
+                }
+                // 空闲时的模型重试：模型恢复后自动补分类 waiting_model 的文件。
+                if last_model_retry.elapsed() >= crate::queue::MODEL_RETRY_INTERVAL {
+                    last_model_retry = Instant::now();
+                    crate::queue::retry_waiting_model(&store, &cfg);
                 }
             }
         })

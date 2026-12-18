@@ -7,7 +7,7 @@
 并归档到 PARA 结构的文件库中；低置信度文件进入人工审核队列，全程可撤销。
 
 - 设计文档：[docs/DESIGN.md](docs/DESIGN.md)
-- 当前版本：v0.1.1（M2：notify 监视 → 文本提取 → SQLite 台账 → 串行队列）
+- 当前版本：v0.1.2（M3：LLM 分类 → 置信度分流 → 移动/重命名/撤销）
 
 ## 开发
 
@@ -27,7 +27,7 @@ pnpm tauri dev        # 开发模式（需要 Rust 工具链与 WebView2）
 ```bash
 pnpm test                   # 前端单元测试（vitest：types / api / app-state）
 pnpm test:coverage          # 带覆盖率报告
-cd src-tauri && cargo test  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列）
+cd src-tauri && cargo test  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列 / 分类 / 规则 / 归档）
 ```
 
 ## 构建
