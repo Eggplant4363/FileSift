@@ -1,6 +1,6 @@
 [package]
 name = "filesift"
-version = "0.1.0"
+version = "0.1.1"
 description = "大模型驱动的文件分类归档助手"
 authors = ["orris"]
 edition = "2024"
@@ -28,6 +28,10 @@ tauri-plugin-log = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+notify = "9.0.0"
+sha2 = "0.11.3"
+encoding_rs = "0.8.44"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3"

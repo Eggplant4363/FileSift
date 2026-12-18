@@ -3,6 +3,14 @@
 export interface InboxFolder {
 	path: string;
 	enabled: boolean;
+	/** 是否递归监视子目录。 */
+	recursive: boolean;
+	/** 扩展名白名单（不含点、大小写不敏感；空 = 不限制）。 */
+	extensions: string[];
+	/** 处理的最小文件大小（字节，0 = 不限制）。 */
+	min_size: number;
+	/** 处理的最大文件大小（字节，0 = 不限制）。 */
+	max_size: number;
 }
 
 export interface Category {
@@ -57,4 +65,30 @@ export function joinLibraryPath(root: string, parts: string[]): string {
 		.replace(/[\\/]+$/, "")
 		.replace(/\//g, "\\");
 	return [trimmed, ...parts].filter(Boolean).join("\\");
+}
+
+/** 管线处理统计（与 Rust store::LedgerCounts 对应）。 */
+export interface PipelineStatus {
+	queued: number;
+	extracted: number;
+	error: number;
+	total: number;
+}
+
+/** 单条台账记录（与 Rust store::LedgerRecord 对应）。 */
+export interface LedgerRecord {
+	id: number;
+	source_path: string;
+	source_name: string;
+	inbox_path: string;
+	sha256: string;
+	ext: string;
+	size: number;
+	/** text = 已提取文本；metadata = 仅元数据。 */
+	kind: string;
+	excerpt: string | null;
+	status: string;
+	error: string | null;
+	created_ms: number;
+	updated_ms: number;
 }

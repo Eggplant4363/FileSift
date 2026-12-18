@@ -42,6 +42,18 @@ pub struct InboxFolder {
     pub path: String,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// 是否递归监视子目录。
+    #[serde(default)]
+    pub recursive: bool,
+    /// 扩展名白名单（不含点、大小写不敏感；空 = 不限制）。
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// 处理的最小文件大小（字节，0 = 不限制）。
+    #[serde(default)]
+    pub min_size: u64,
+    /// 处理的最大文件大小（字节，0 = 不限制）。
+    #[serde(default)]
+    pub max_size: u64,
 }
 
 impl Default for InboxFolder {
@@ -49,6 +61,10 @@ impl Default for InboxFolder {
         Self {
             path: String::new(),
             enabled: true,
+            recursive: false,
+            extensions: Vec::new(),
+            min_size: 0,
+            max_size: 0,
         }
     }
 }
@@ -256,8 +272,11 @@ mod tests {
         let path = dir.path().join("config.json");
         let mut cfg = AppConfig::default();
         cfg.library_root = r"D:\Test库".to_string();
-        cfg.inbox_folders
-            .push(InboxFolder { path: r"C:\Downloads".to_string(), enabled: false });
+        cfg.inbox_folders.push(InboxFolder {
+            path: r"C:\Downloads".to_string(),
+            enabled: false,
+            ..Default::default()
+        });
         cfg.model.auto_threshold = 0.7;
         cfg.categories[0].children.push(leaf("新项目"));
 

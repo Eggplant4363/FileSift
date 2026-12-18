@@ -1,6 +1,6 @@
 <script lang="ts">
 	import CategoryEditor from "./CategoryEditor.svelte";
-	import { app, setConfig } from "$lib/app-state.svelte";
+	import { app, loadStatus, setConfig } from "$lib/app-state.svelte";
 	import { saveConfig } from "$lib/api";
 	import { open } from "@tauri-apps/plugin-dialog";
 	import type { AppConfig } from "$lib/types";
@@ -26,7 +26,16 @@
 
 	async function onAddInbox() {
 		const dir = await pickDir();
-		if (dir && draft) draft.inbox_folders.push({ path: dir, enabled: true });
+		if (dir && draft) {
+			draft.inbox_folders.push({
+				path: dir,
+				enabled: true,
+				recursive: false,
+				extensions: [],
+				min_size: 0,
+				max_size: 0
+			});
+		}
 	}
 
 	function removeInbox(i: number) {
@@ -54,6 +63,7 @@
 		try {
 			await saveConfig(structuredClone(draft));
 			setConfig(structuredClone(draft));
+			void loadStatus(); // 保存后立即刷新管线状态。
 			showToast("设置已保存");
 		} catch (e) {
 			showToast(e instanceof Error ? e.message : String(e), true);

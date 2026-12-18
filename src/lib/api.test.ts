@@ -4,7 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { invokeSpy } = vi.hoisted(() => ({ invokeSpy: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeSpy }));
 
-import { getConfig, listFolder, readTextPreview, saveConfig } from "./api";
+import {
+	getConfig,
+	getPipelineStatus,
+	getRecentRecords,
+	listFolder,
+	readTextPreview,
+	saveConfig
+} from "./api";
 import type { AppConfig } from "./types";
 
 function fakeConfig(): AppConfig {
@@ -59,5 +66,20 @@ describe("api 命令封装", () => {
 			path: "D:\\a.txt",
 			maxChars: 50
 		});
+	});
+
+	it("getPipelineStatus 调用 pipeline_status", async () => {
+		invokeSpy.mockResolvedValue({ queued: 0, extracted: 0, error: 0, total: 0 });
+		const s = await getPipelineStatus();
+		expect(invokeSpy).toHaveBeenCalledWith("pipeline_status");
+		expect(s.extracted).toBe(0);
+	});
+
+	it("getRecentRecords 默认 limit 50 并可透传", async () => {
+		invokeSpy.mockResolvedValue([]);
+		await getRecentRecords();
+		expect(invokeSpy).toHaveBeenCalledWith("recent_records", { limit: 50 });
+		await getRecentRecords(10);
+		expect(invokeSpy).toHaveBeenLastCalledWith("recent_records", { limit: 10 });
 	});
 });

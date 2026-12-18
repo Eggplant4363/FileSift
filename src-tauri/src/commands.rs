@@ -8,6 +8,9 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 
 use crate::config::{self, AppConfig};
+use crate::store::LedgerRecord;
+use crate::watcher::PipelineCmd;
+use crate::Pipeline;
 
 #[tauri::command]
 pub fn get_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
@@ -21,7 +24,11 @@ pub fn get_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn save_config(app: tauri::AppHandle, config: AppConfig) -> Result<(), String> {
+pub fn save_config(
+    app: tauri::AppHandle,
+    pipeline: tauri::State<'_, Pipeline>,
+    config: AppConfig,
+) -> Result<(), String> {
     config::validate(&config)?;
     config::save(&app, &config)?;
     log::info!(
@@ -30,7 +37,31 @@ pub fn save_config(app: tauri::AppHandle, config: AppConfig) -> Result<(), Strin
         config.inbox_folders.len(),
         config.model.auto_threshold
     );
+    // 热更新管线 watcher（失败不阻塞保存，仅记录）。
+    if let Err(e) = pipeline
+        .tx_cmd
+        .send(PipelineCmd::Reconfigure(config.inbox_folders.clone()))
+    {
+        log::warn!("管线重配置命令发送失败: {e}");
+    }
     Ok(())
+}
+
+/// 管线处理统计（前端状态栏轮询）。
+#[tauri::command]
+pub fn pipeline_status(
+    pipeline: tauri::State<'_, Pipeline>,
+) -> Result<crate::store::LedgerCounts, String> {
+    pipeline.store.counts()
+}
+
+/// 最近的台账记录（前端台账视图）。
+#[tauri::command]
+pub fn recent_records(
+    pipeline: tauri::State<'_, Pipeline>,
+    limit: Option<usize>,
+) -> Result<Vec<LedgerRecord>, String> {
+    pipeline.store.recent(limit.unwrap_or(50))
 }
 
 #[derive(Debug, Serialize)]
