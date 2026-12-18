@@ -39,6 +39,18 @@
 
 	async function onSave() {
 		if (!draft) return;
+		if (
+			!Number.isFinite(draft.model.auto_threshold) ||
+			draft.model.auto_threshold < 0 ||
+			draft.model.auto_threshold > 1
+		) {
+			showToast("自动归档阈值必须在 0 到 1 之间", true);
+			return;
+		}
+		if (!Number.isInteger(draft.model.max_batch) || draft.model.max_batch < 1) {
+			showToast("批量处理上限必须是 ≥1 的整数", true);
+			return;
+		}
 		try {
 			await saveConfig(structuredClone(draft));
 			setConfig(structuredClone(draft));

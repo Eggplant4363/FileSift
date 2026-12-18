@@ -49,3 +49,12 @@ export function formatTime(ms: number): string {
 	const p = (n: number) => String(n).padStart(2, "0");
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+/** 拼接库内路径：统一为反斜杠分隔（Windows），并去掉库根尾部多余的分隔符。 */
+export function joinLibraryPath(root: string, parts: string[]): string {
+	const trimmed = root
+		.trim()
+		.replace(/[\\/]+$/, "")
+		.replace(/\//g, "\\");
+	return [trimmed, ...parts].filter(Boolean).join("\\");
+}

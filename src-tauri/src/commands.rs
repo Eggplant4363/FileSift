@@ -22,9 +22,7 @@ pub fn get_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
 
 #[tauri::command]
 pub fn save_config(app: tauri::AppHandle, config: AppConfig) -> Result<(), String> {
-    if config.library_root.trim().is_empty() {
-        return Err("库根目录不能为空，请先设置文件库的存放位置".to_string());
-    }
+    config::validate(&config)?;
     config::save(&app, &config)?;
     log::info!(
         "保存配置: 库根 '{}', 收件箱 {} 个, 自动归档阈值 {:.2}",
@@ -112,4 +110,112 @@ pub fn read_text_preview(path: String, max_chars: Option<usize>) -> Result<Strin
     let text = String::from_utf8_lossy(&buf).into_owned();
     let limit = max_chars.unwrap_or(2000);
     Ok(text.chars().take(limit).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::{list_folder, read_text_preview};
+
+    fn dir_str(dir: &TempDir) -> String {
+        dir.path().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn list_folder_orders_dirs_first_case_insensitive() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("beta")).unwrap();
+        fs::create_dir(dir.path().join("Alpha")).unwrap();
+        fs::write(dir.path().join("zebra.txt"), "z").unwrap();
+        fs::write(dir.path().join("apple.txt"), "a").unwrap();
+
+        let entries = list_folder(dir_str(&dir)).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "beta", "apple.txt", "zebra.txt"]);
+        assert!(entries[0].is_dir && entries[1].is_dir);
+        assert!(!entries[2].is_dir && !entries[3].is_dir);
+    }
+
+    #[test]
+    fn list_folder_missing_dir_errors() {
+        let err = list_folder("Z:\\filesift-no-such-dir-12345".to_string()).unwrap_err();
+        assert!(err.contains("目录不存在"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn list_folder_reports_entry_metadata() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("f.txt"), "hello").unwrap();
+
+        let entries = list_folder(dir_str(&dir)).unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(e.name, "f.txt");
+        assert_eq!(e.size, 5);
+        assert!(!e.is_dir);
+        assert!(e.modified_ms > 0);
+        assert_eq!(e.path, dir.path().join("f.txt").to_string_lossy());
+    }
+
+    #[test]
+    fn preview_truncates_to_max_chars() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("t.txt");
+        fs::write(&path, "甲".repeat(500)).unwrap();
+        let p = path.to_string_lossy().into_owned();
+
+        let out = read_text_preview(p.clone(), Some(100)).unwrap();
+        assert_eq!(out.chars().count(), 100);
+
+        let out_default = read_text_preview(p, None).unwrap();
+        assert_eq!(out_default.chars().count(), 500);
+    }
+
+    #[test]
+    fn preview_rejects_binary_content() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("b.bin");
+        fs::write(&path, b"abc\0def").unwrap();
+        let err = read_text_preview(path.to_string_lossy().into_owned(), None).unwrap_err();
+        assert!(err.contains("二进制"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn preview_rejects_oversized_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("big.txt");
+        fs::write(&path, vec![b'a'; 10 * 1024 * 1024 + 1]).unwrap();
+        let err = read_text_preview(path.to_string_lossy().into_owned(), None).unwrap_err();
+        assert!(err.contains("10 MB"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn preview_missing_file_errors() {
+        let err = read_text_preview(
+            "Z:\\filesift-no-such-file-12345.txt".to_string(),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("文件不存在"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn preview_directory_errors() {
+        let dir = TempDir::new().unwrap();
+        let err = read_text_preview(dir_str(&dir), None).unwrap_err();
+        assert!(err.contains("文件不存在"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn preview_invalid_utf8_is_lossy() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("enc.txt");
+        // 0xFF 不是合法 UTF-8 起始字节：应被替换而非报错。
+        fs::write(&path, [0xC3, 0xA9, 0xFF, 0x41]).unwrap();
+        let out = read_text_preview(path.to_string_lossy().into_owned(), None).unwrap();
+        assert!(out.contains('A'));
+    }
 }

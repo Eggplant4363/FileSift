@@ -22,6 +22,14 @@ pnpm tauri dev        # 开发模式（需要 Rust 工具链与 WebView2）
 - 构建前需将 `D:\Document\ToolChain\mingw64\bin` 加入 PATH（gcc/dlltool 等，
   另见 `.cargo/config.toml` 内注释，沿用 HomeDesktop 约定）。
 
+## 测试
+
+```bash
+pnpm test                   # 前端单元测试（vitest：types / api / app-state）
+pnpm test:coverage          # 带覆盖率报告
+cd src-tauri && cargo test  # Rust 单元测试（配置持久化 / 目录列举 / 文本预览）
+```
+
 ## 构建
 
 ```bash

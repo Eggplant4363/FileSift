@@ -2,7 +2,7 @@
 	import CategoryTree from "./CategoryTree.svelte";
 	import { app } from "$lib/app-state.svelte";
 	import { listFolder, readTextPreview } from "$lib/api";
-	import { formatSize, formatTime, type FileEntry } from "$lib/types";
+	import { formatSize, formatTime, joinLibraryPath, type FileEntry } from "$lib/types";
 	import { openPath } from "@tauri-apps/plugin-opener";
 
 	let activePath = $state<string[]>([]);
@@ -24,7 +24,7 @@
 			error = "尚未设置库根目录，请先到「设置」页面配置。";
 			return;
 		}
-		const dir = [cfg.library_root.trim(), ...activePath].join("\\");
+		const dir = joinLibraryPath(cfg.library_root, activePath);
 		currentDir = dir;
 		void loadDir(dir);
 	});

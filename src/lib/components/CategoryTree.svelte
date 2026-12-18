@@ -28,7 +28,7 @@
 </script>
 
 <ul class="tree">
-	{#each categories as cat (cat.name)}
+	{#each categories as cat, i (i)}
 		{@const path = [...parentPath, cat.name]}
 		{@const key = path.join("\\")}
 		{@const hasKids = cat.children.length > 0}

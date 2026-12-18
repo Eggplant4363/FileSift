@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// 模拟 api 模块，单独验证全局状态的读写逻辑。
+const { getConfigSpy } = vi.hoisted(() => ({ getConfigSpy: vi.fn() }));
+vi.mock("./api", () => ({ getConfig: getConfigSpy }));
+
+import { app, loadConfig, setConfig, setView } from "./app-state.svelte";
+import type { AppConfig } from "./types";
+
+function fakeConfig(): AppConfig {
+	return {
+		library_root: "D:\\FileSift库",
+		inbox_folders: [],
+		categories: [],
+		model: { endpoint: "http://127.0.0.1:8080", auto_threshold: 0.85, max_batch: 5 },
+		openviking: { base_url: "http://10.10.1.8:1933" }
+	};
+}
+
+describe("app-state 全局状态", () => {
+	beforeEach(() => {
+		getConfigSpy.mockReset();
+		setConfig(null);
+		app.configError = null;
+		setView("library");
+	});
+
+	it("初始状态：无配置、库视图、无错误", () => {
+		expect(app.config).toBe(null);
+		expect(app.configError).toBe(null);
+		expect(app.view).toBe("library");
+	});
+
+	it("loadConfig 成功时写入配置并清空错误", async () => {
+		const cfg = fakeConfig();
+		getConfigSpy.mockResolvedValue(cfg);
+		await loadConfig();
+		expect(getConfigSpy).toHaveBeenCalledOnce();
+		expect(app.config).toBe(cfg);
+		expect(app.configError).toBe(null);
+	});
+
+	it("loadConfig 失败时记录 Error 的 message", async () => {
+		getConfigSpy.mockRejectedValue(new Error("读取配置失败"));
+		await loadConfig();
+		expect(app.configError).toBe("读取配置失败");
+		expect(app.config).toBe(null);
+	});
+
+	it("loadConfig 失败时非 Error 值转为字符串", async () => {
+		getConfigSpy.mockRejectedValue("boom");
+		await loadConfig();
+		expect(app.configError).toBe("boom");
+	});
+
+	it("setView / setConfig 更新对应状态", () => {
+		setView("settings");
+		expect(app.view).toBe("settings");
+		const cfg = fakeConfig();
+		setConfig(cfg);
+		expect(app.config).toBe(cfg);
+	});
+});
