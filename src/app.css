@@ -1,0 +1,111 @@
+:root {
+	--bg: #f3f5f7;
+	--panel: #ffffff;
+	--border: #e2e6eb;
+	--text: #1f2328;
+	--muted: #7a828c;
+	--accent: #2f6feb;
+	--accent-weak: #eaf1fe;
+	--danger: #d64545;
+	--radius: 10px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	height: 100%;
+}
+
+body {
+	font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+	font-size: 15px;
+	line-height: 1.55;
+	color: var(--text);
+	background: var(--bg);
+	-webkit-font-smoothing: antialiased;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 6px 14px;
+	cursor: pointer;
+}
+
+button:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+button.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+}
+
+button.primary:hover {
+	filter: brightness(1.08);
+	color: #fff;
+}
+
+button.ghost {
+	background: transparent;
+}
+
+button.danger:hover {
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+input[type="text"],
+input[type="number"] {
+	font: inherit;
+	color: inherit;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 6px 10px;
+}
+
+input:focus,
+button:focus-visible {
+	outline: 2px solid var(--accent-weak);
+	border-color: var(--accent);
+}
+
+h1,
+h2,
+h3 {
+	margin: 0 0 8px;
+	font-weight: 600;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.mono {
+	font-family: Consolas, "Courier New", monospace;
+}
+
+.error-banner {
+	background: #fdecec;
+	color: var(--danger);
+	border: 1px solid #f5c6c6;
+	border-radius: 8px;
+	padding: 8px 12px;
+	margin: 8px 12px;
+}
+
+.error-banner.small {
+	font-size: 13px;
+	margin: 8px 0;
+}

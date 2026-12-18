@@ -1,0 +1,206 @@
+<script lang="ts">
+	import CategoryEditor from "./CategoryEditor.svelte";
+	import { app, setConfig } from "$lib/app-state.svelte";
+	import { saveConfig } from "$lib/api";
+	import { open } from "@tauri-apps/plugin-dialog";
+	import type { AppConfig } from "$lib/types";
+
+	let draft = $state<AppConfig | null>(null);
+	let toast = $state("");
+	let toastError = $state(false);
+
+	$effect(() => {
+		const cfg = app.config;
+		if (cfg && draft === null) draft = structuredClone(cfg);
+	});
+
+	async function pickDir(): Promise<string | null> {
+		const result = await open({ directory: true, title: "选择文件夹" });
+		return typeof result === "string" ? result : null;
+	}
+
+	async function onPickLibraryRoot() {
+		const dir = await pickDir();
+		if (dir && draft) draft.library_root = dir;
+	}
+
+	async function onAddInbox() {
+		const dir = await pickDir();
+		if (dir && draft) draft.inbox_folders.push({ path: dir, enabled: true });
+	}
+
+	function removeInbox(i: number) {
+		draft?.inbox_folders.splice(i, 1);
+	}
+
+	function onThresholdInput(e: Event) {
+		if (draft) draft.model.auto_threshold = Number((e.target as HTMLInputElement).value);
+	}
+
+	async function onSave() {
+		if (!draft) return;
+		try {
+			await saveConfig(structuredClone(draft));
+			setConfig(structuredClone(draft));
+			showToast("设置已保存");
+		} catch (e) {
+			showToast(e instanceof Error ? e.message : String(e), true);
+		}
+	}
+
+	function showToast(msg: string, err = false) {
+		toast = msg;
+		toastError = err;
+		setTimeout(() => {
+			if (toast === msg) toast = "";
+		}, 3000);
+	}
+</script>
+
+<div class="settings">
+	{#if !draft}
+		<p class="muted">加载中…</p>
+	{:else}
+		<section class="card">
+			<h3>库根目录</h3>
+			<div class="row">
+				<input
+					type="text"
+					class="grow"
+					bind:value={draft.library_root}
+					placeholder="例如 D:\FileSift库"
+				/>
+				<button onclick={onPickLibraryRoot}>选择…</button>
+			</div>
+			<p class="hint">分类归档的文件都会放进这个目录下的类目子目录。</p>
+		</section>
+
+		<section class="card">
+			<h3>监视收件箱</h3>
+			{#each draft.inbox_folders as folder, i}
+				<div class="row">
+					<input type="checkbox" bind:checked={folder.enabled} title="启用监视" />
+					<input type="text" class="grow" bind:value={folder.path} placeholder="文件夹路径" />
+					<button class="ghost danger" onclick={() => removeInbox(i)}>删除</button>
+				</div>
+			{:else}
+				<p class="muted">还没有收件箱。添加微信/QQ 的文件接收目录或下载目录。</p>
+			{/each}
+			<button onclick={onAddInbox}>＋ 添加收件箱</button>
+			<p class="hint">v0.1（M2 里程碑）开始生效：软件将监视这些文件夹中的新文件并自动分类归档。</p>
+		</section>
+
+		<section class="card">
+			<h3>分类类目</h3>
+			<CategoryEditor categories={draft.categories} />
+			<p class="hint">默认采用 PARA 结构（项目/知识/资料/归档）。大模型只会把文件归档到这棵类目树中。</p>
+		</section>
+
+		<section class="card">
+			<h3>本地模型</h3>
+			<div class="row">
+				<label class="label" for="model-endpoint">接口地址</label>
+				<input id="model-endpoint" type="text" class="grow" bind:value={draft.model.endpoint} />
+			</div>
+			<div class="row">
+				<label class="label" for="auto-threshold">自动归档阈值</label>
+				<input
+					id="auto-threshold"
+					type="range"
+					min="0.5"
+					max="0.95"
+					step="0.05"
+					value={draft.model.auto_threshold}
+					oninput={onThresholdInput}
+				/>
+				<span class="mono">{draft.model.auto_threshold.toFixed(2)}</span>
+			</div>
+			<div class="row">
+				<label class="label" for="max-batch">批量处理上限</label>
+				<input id="max-batch" type="number" min="1" max="20" bind:value={draft.model.max_batch} />
+			</div>
+			<p class="hint">置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。</p>
+		</section>
+
+		<section class="card">
+			<h3>OpenViking 知识库</h3>
+			<div class="row">
+				<label class="label" for="ov-base-url">服务地址</label>
+				<input id="ov-base-url" type="text" class="grow" bind:value={draft.openviking.base_url} />
+			</div>
+			<p class="hint">用于语义检索辅助分类与库内文件索引（v0.2 接入）。</p>
+		</section>
+
+		<div class="save-bar">
+			{#if toast}
+				<span class="toast" class:error={toastError}>{toast}</span>
+			{/if}
+			<button class="primary" onclick={onSave}>保存设置</button>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.settings {
+		max-width: 760px;
+		margin: 0 auto;
+		padding: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.card {
+		background: var(--panel);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		padding: 16px;
+	}
+
+	.card h3 {
+		font-size: 15px;
+	}
+
+	.card .row {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		margin-bottom: 8px;
+	}
+
+	.card input[type="text"].grow {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.hint {
+		color: var(--muted);
+		font-size: 13px;
+		margin: 6px 0 0;
+	}
+
+	.label {
+		color: var(--muted);
+		font-size: 13px;
+		min-width: 92px;
+	}
+
+	.save-bar {
+		position: sticky;
+		bottom: 0;
+		display: flex;
+		justify-content: flex-end;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 0;
+	}
+
+	.toast {
+		font-size: 14px;
+		color: var(--accent);
+	}
+
+	.toast.error {
+		color: var(--danger);
+	}
+</style>

@@ -1,0 +1,5 @@
+# 本机无 MSVC 工具链：整个项目使用 GNU 工具链（host 与 target 一致，
+# build script / proc-macro 也走 MinGW GCC，避免依赖 MSVC link.exe）。
+# 与 .cargo/config.toml 中的 [build] target 配套。
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"

@@ -1,0 +1,20 @@
+# 国内 crates.io 镜像（rsproxy，项目级配置，随仓库分发；沿用 HomeDesktop 约定）
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy]
+index = "https://rsproxy.cn/crates.io-index"
+
+[net]
+git-fetch-with-cli = true
+
+# 本机无 MSVC：统一使用 x86_64-pc-windows-gnu 目标 + MinGW GCC 链接器
+# （工具链由仓库根目录 rust-toolchain.toml 指定；沿用 HomeDesktop/BasaltMonitor 约定）
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "D:/Document/ToolChain/mingw64/bin/gcc.exe"
