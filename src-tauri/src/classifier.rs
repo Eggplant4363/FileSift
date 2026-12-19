@@ -97,6 +97,9 @@ pub fn build_prompt(
             .excerpt
             .unwrap_or("（未提取到文本内容，请仅依据元数据判断）"),
     );
+    if input.excerpt.is_some() {
+        p.push_str("\n分类时以「内容摘要」为主要依据，文件名与扩展名仅作辅助参考。\n");
+    }
     match similar {
         Some(block) => {
             p.push_str("\n");
