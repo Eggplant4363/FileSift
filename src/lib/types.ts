@@ -22,8 +22,18 @@ export interface ModelConfig {
 	endpoint: string;
 	/** 模型名（/v1/models 返回的 id）。 */
 	model: string;
+	/** API 密钥（存 Windows 凭据管理器；get_config 不回传，由 get_api_key 单独读取）。 */
+	api_key?: string;
 	auto_threshold: number;
 	max_batch: number;
+}
+
+/** 模型连通性测试结果（设置页「测试连接」）。 */
+export interface ModelTestResult {
+	/** 补全请求往返耗时（毫秒）。 */
+	latency_ms: number;
+	/** 模型回复预览。 */
+	preview: string;
 }
 
 export interface OpenVikingConfig {

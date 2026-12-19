@@ -39,10 +39,15 @@ pub fn save_config(
         "info",
         "设置",
         &format!(
-            "保存配置: 库根 '{}', 收件箱 {} 个, 自动归档阈值 {:.2}",
+            "保存配置: 库根 '{}', 收件箱 {} 个, 自动归档阈值 {:.2}, API key {}",
             config.library_root,
             config.inbox_folders.len(),
-            config.model.auto_threshold
+            config.model.auto_threshold,
+            if config.model.api_key.trim().is_empty() {
+                "未设置"
+            } else {
+                "已设置（凭据管理器）"
+            }
         ),
     );
     // 更新管线运行配置并热更新 watcher（失败不阻塞保存，仅记录）。
@@ -82,19 +87,17 @@ pub fn list_review_queue(
 }
 
 /// 采纳审核建议：按台账中的建议归档，可覆写类目与文件名。
+///
+/// 类目不存在时视为模型的新类目建议：sanitize 校验后创建、持久化并热更新工作线程。
 #[tauri::command]
 pub fn approve_review(
+    app: tauri::AppHandle,
     pipeline: tauri::State<'_, Pipeline>,
     id: i64,
     category: Option<String>,
     new_name: Option<String>,
     tags: Option<Vec<String>>,
 ) -> Result<String, String> {
-    let cfg = pipeline
-        .cfg
-        .lock()
-        .map(|g| g.clone())
-        .map_err(|e| format!("配置锁竞争: {e}"))?;
     let rec = pipeline
         .store
         .get(id)?
@@ -102,12 +105,39 @@ pub fn approve_review(
     if rec.status != STATUS_REVIEW {
         return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
     }
-    let category = category
+    let wanted = category
         .filter(|c| !c.trim().is_empty())
         .unwrap_or(rec.category.clone());
-    if !config::category_exists(&cfg.categories, &category) {
-        return Err(format!("类目不存在于类目树: {category}"));
-    }
+    let cfg = {
+        let mut guard = pipeline
+            .cfg
+            .lock()
+            .map_err(|e| format!("配置锁竞争: {e}"))?;
+        let mut new_cat: Option<String> = None;
+        if !config::category_exists(&guard.categories, &wanted) {
+            let sanitized = config::sanitize_category_path(&wanted).ok_or_else(|| {
+                format!("类目路径不合法（最多两级，不含 \\ / : * ? \" < > |）: {wanted}")
+            })?;
+            if config::ensure_category_path(&mut guard.categories, &sanitized) {
+                new_cat = Some(sanitized);
+            }
+        }
+        let snapshot = guard.clone();
+        if let Some(new_cat) = new_cat {
+            // 锁外持久化 + 热更新工作线程（新类目进入后续分类的提示词）。
+            config::save_cfg(&config::config_file_path(&app)?, &snapshot)?;
+            activity::record(
+                "info",
+                "审核",
+                &format!("新建类目: {new_cat}（审核采纳 {}）", rec.source_name),
+            );
+            let _ = pipeline
+                .tx_cmd
+                .send(PipelineCmd::Reconfigure(snapshot.clone()));
+        }
+        snapshot
+    };
+    let category = wanted;
     let dest_dir = queue::category_dir(&cfg.library_root, &category)?;
     let target = filer::resolve_target_name(
         new_name.as_deref().or(rec.new_name.as_deref()),
@@ -207,12 +237,34 @@ pub fn list_activity(limit: Option<usize>) -> Vec<activity::ActivityEvent> {
 /// 探测本地模型是否在线（GET /v1/models，短超时）。
 #[tauri::command]
 pub fn check_model(pipeline: tauri::State<'_, Pipeline>) -> bool {
-    let endpoint = pipeline
+    let (endpoint, api_key) = pipeline
         .cfg
         .lock()
-        .map(|g| g.model.endpoint.clone())
+        .map(|g| (g.model.endpoint.clone(), g.model.api_key.clone()))
         .unwrap_or_default();
-    classifier::check_online(&endpoint)
+    classifier::check_online(&endpoint, &api_key)
+}
+
+/// 读取 API 密钥（Windows 凭据管理器）；配置文件从不包含密钥。
+#[tauri::command]
+pub fn get_api_key() -> String {
+    config::load_api_key()
+}
+
+/// 测试模型连接（设置页「测试连接」：用草稿值发一个小补全请求验证连通/鉴权/生成）。
+#[tauri::command]
+pub fn test_model(
+    endpoint: String,
+    model: String,
+    api_key: String,
+) -> Result<classifier::TestResult, String> {
+    if endpoint.trim().is_empty() {
+        return Err("接口地址不能为空".to_string());
+    }
+    if model.trim().is_empty() {
+        return Err("模型名称不能为空".to_string());
+    }
+    classifier::test_model(&endpoint, &model, &api_key)
 }
 
 #[derive(Debug, Serialize)]

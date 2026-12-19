@@ -1,13 +1,15 @@
 <script lang="ts">
 	import CategoryEditor from "./CategoryEditor.svelte";
 	import { app, loadStatus, setConfig } from "$lib/app-state.svelte";
-	import { saveConfig } from "$lib/api";
+	import { getApiKey, saveConfig, testModel } from "$lib/api";
 	import { open } from "@tauri-apps/plugin-dialog";
 	import type { AppConfig } from "$lib/types";
 
 	let draft = $state<AppConfig | null>(null);
 	let toast = $state("");
 	let toastError = $state(false);
+	let testing = $state(false);
+	let testResult = $state<{ ok: boolean; text: string } | null>(null);
 
 	/** AppConfig 是纯 JSON 数据：JSON 克隆避免 structuredClone 对 $state 代理的兼容问题。 */
 	function cloneConfig(cfg: AppConfig): AppConfig {
@@ -16,7 +18,13 @@
 
 	$effect(() => {
 		const cfg = app.config;
-		if (cfg && draft === null) draft = cloneConfig(cfg);
+		if (cfg && draft === null) {
+			draft = cloneConfig(cfg);
+			// API 密钥不随 get_config 返回（配置文件从不存密钥），单独从凭据管理器读取。
+			void getApiKey().then((key) => {
+				if (draft) draft.model.api_key = key;
+			});
+		}
 	});
 
 	async function pickDir(): Promise<string | null> {
@@ -78,6 +86,26 @@
 		} catch (e) {
 			showToast(e instanceof Error ? e.message : String(e), true);
 		}
+	}
+
+	async function onTestModel() {
+		if (!draft || testing) return;
+		testing = true;
+		testResult = null;
+		try {
+			const r = await testModel(
+				draft.model.endpoint,
+				draft.model.model,
+				draft.model.api_key ?? ""
+			);
+			testResult = {
+				ok: true,
+				text: `连接成功 · 延迟 ${r.latency_ms} ms · 回复: ${r.preview}`
+			};
+		} catch (e) {
+			testResult = { ok: false, text: e instanceof Error ? e.message : String(e) };
+		}
+		testing = false;
 	}
 
 	function showToast(msg: string, err = false) {
@@ -145,6 +173,25 @@
 				/>
 			</div>
 			<div class="row">
+				<label class="label" for="model-api-key">API 密钥</label>
+				<input
+					id="model-api-key"
+					type="password"
+					class="grow"
+					bind:value={draft.model.api_key}
+					placeholder="留空则不鉴权（本地模型无需填写）"
+					autocomplete="off"
+				/>
+			</div>
+			<div class="row">
+				<button disabled={testing} onclick={onTestModel}>
+					{testing ? "测试中…" : "测试连接"}
+				</button>
+				{#if testResult}
+					<span class="test-result" class:error={!testResult.ok}>{testResult.text}</span>
+				{/if}
+			</div>
+			<div class="row">
 				<label class="label" for="auto-threshold">自动归档阈值</label>
 				<input
 					id="auto-threshold"
@@ -161,7 +208,10 @@
 				<label class="label" for="max-batch">批量处理上限</label>
 				<input id="max-batch" type="number" min="1" max="20" bind:value={draft.model.max_batch} />
 			</div>
-			<p class="hint">置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。</p>
+			<p class="hint">
+				置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。API 密钥只存入 Windows
+				凭据管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。
+			</p>
 		</section>
 
 		<section class="card">
@@ -219,6 +269,16 @@
 		color: var(--muted);
 		font-size: 13px;
 		margin: 6px 0 0;
+	}
+
+	.test-result {
+		font-size: 12.5px;
+		color: #3fb950;
+		word-break: break-all;
+	}
+
+	.test-result.error {
+		color: var(--danger);
 	}
 
 	.label {

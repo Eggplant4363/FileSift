@@ -5,6 +5,7 @@ import type {
 	AppConfig,
 	FileEntry,
 	LedgerRecord,
+	ModelTestResult,
 	PipelineStatus
 } from "./types";
 
@@ -59,6 +60,20 @@ export function undoArchive(id: number): Promise<string> {
 /** 探测本地模型是否在线。 */
 export function checkModel(): Promise<boolean> {
 	return invoke<boolean>("check_model");
+}
+
+/** 读取 API 密钥（Windows 凭据管理器；配置文件不含密钥）。 */
+export function getApiKey(): Promise<string> {
+	return invoke<string>("get_api_key");
+}
+
+/** 测试模型连接：发一个小补全请求，返回延迟与回复预览。 */
+export function testModel(
+	endpoint: string,
+	model: string,
+	apiKey: string
+): Promise<ModelTestResult> {
+	return invoke<ModelTestResult>("test_model", { endpoint, model, apiKey });
 }
 
 /** 活动日志（最新在前）。 */

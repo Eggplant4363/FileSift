@@ -10,12 +10,14 @@ import {
 	getConfig,
 	getPipelineStatus,
 	getRecentRecords,
+	getApiKey,
 	listFolder,
 	listReviewQueue,
 	listActivity,
 	readTextPreview,
 	rejectReview,
 	saveConfig,
+	testModel,
 	undoArchive
 } from "./api";
 import type { AppConfig } from "./types";
@@ -156,5 +158,23 @@ describe("api 命令封装", () => {
 		expect(invokeSpy).toHaveBeenCalledWith("list_activity", { limit: 200 });
 		await listActivity(10);
 		expect(invokeSpy).toHaveBeenLastCalledWith("list_activity", { limit: 10 });
+	});
+
+	it("getApiKey 调用 get_api_key 返回密钥字符串", async () => {
+		invokeSpy.mockResolvedValue("sk-test-123");
+		const key = await getApiKey();
+		expect(key).toBe("sk-test-123");
+		expect(invokeSpy).toHaveBeenCalledWith("get_api_key");
+	});
+
+	it("testModel 透传草稿值并返回测试结果", async () => {
+		invokeSpy.mockResolvedValue({ latency_ms: 123, preview: "收到" });
+		const r = await testModel("http://x", "m", "k");
+		expect(r).toEqual({ latency_ms: 123, preview: "收到" });
+		expect(invokeSpy).toHaveBeenCalledWith("test_model", {
+			endpoint: "http://x",
+			model: "m",
+			apiKey: "k"
+		});
 	});
 });

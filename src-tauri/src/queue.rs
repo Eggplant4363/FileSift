@@ -10,7 +10,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::classifier::{self, ClassifyInput};
-use crate::config::AppConfig;
+use crate::config::{self, AppConfig};
 use crate::extractor;
 use crate::filer;
 use crate::rules;
@@ -87,7 +87,12 @@ pub fn category_dir(library_root: &str, category: &str) -> Result<String, String
 }
 
 /// 处理单个检测到的文件：大小过滤 → 稳定检测 → 哈希 → 提取 → 分类归档。
-pub fn process_item(item: &Detected, cfg: &AppConfig, store: &Store) {
+pub fn process_item(
+    item: &Detected,
+    cfg: &mut AppConfig,
+    store: &Store,
+    config_path: Option<&Path>,
+) {
     let path = Path::new(&item.path);
     let name = path
         .file_name()
@@ -186,13 +191,41 @@ pub fn process_item(item: &Detected, cfg: &AppConfig, store: &Store) {
         meta.len() as i64,
         excerpt.as_deref(),
         &item.inbox,
+        config_path,
     );
+}
+
+/// 类目不存在时按新类目创建并持久化到配置文件（source 用于活动日志归属）。
+///
+/// 高置信路径由管线自动建类；审核采纳路径在 commands::approve_review 中同样处理。
+fn ensure_new_category(
+    cfg: &mut AppConfig,
+    config_path: Option<&Path>,
+    category: &str,
+    source: &str,
+) -> bool {
+    if config::category_exists(&cfg.categories, category) {
+        return false;
+    }
+    let Some(sanitized) = config::sanitize_category_path(category) else {
+        return false;
+    };
+    if !config::ensure_category_path(&mut cfg.categories, &sanitized) {
+        return false;
+    }
+    if let Some(path) = config_path {
+        if let Err(e) = config::save_cfg(path, cfg) {
+            log::warn!("新类目 {sanitized} 持久化失败: {e}");
+        }
+    }
+    activity::record("info", source, &format!("新建类目: {sanitized}"));
+    true
 }
 
 /// 分类归档：规则先行 → LLM 分类 → 置信度分流（自动归档 / 审核队列 / 等待模型）。
 fn classify_and_file(
     store: &Store,
-    cfg: &AppConfig,
+    cfg: &mut AppConfig,
     id: i64,
     source_path: &str,
     file_name: &str,
@@ -200,6 +233,7 @@ fn classify_and_file(
     size: i64,
     excerpt: Option<&str>,
     inbox: &str,
+    config_path: Option<&Path>,
 ) {
     // 库根未配置：归档无处可去，直接标记错误（省得白跑模型）。
     if cfg.library_root.trim().is_empty() {
@@ -254,7 +288,8 @@ fn classify_and_file(
                 reason: &result.reason,
             };
             if result.confidence >= cfg.model.auto_threshold {
-                // 高置信 → 自动归档。
+                // 高置信 → 自动归档；新类目建议先建类（持久化 + 活动日志）。
+                ensure_new_category(cfg, config_path, &result.category, "管线");
                 if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
                     activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
                     if let Err(e2) = store.mark_error(id, &e) {
@@ -320,7 +355,7 @@ fn archive(
 }
 
 /// 空闲重试：把 waiting_model 的文件重新走分类流程（已提取，不重复提取）。
-pub fn retry_waiting_model(store: &Store, cfg: &AppConfig) {
+pub fn retry_waiting_model(store: &Store, cfg: &mut AppConfig, config_path: Option<&Path>) {
     let ids = match store.list_waiting_model(MODEL_RETRY_BATCH) {
         Ok(ids) => ids,
         Err(e) => {
@@ -348,6 +383,7 @@ pub fn retry_waiting_model(store: &Store, cfg: &AppConfig) {
                     rec.size,
                     rec.excerpt.as_deref(),
                     &rec.inbox_path,
+                    config_path,
                 );
             }
             Ok(None) => {}
@@ -422,9 +458,9 @@ mod tests {
         let src = dir.path().join("setup-tool.exe");
         std::fs::write(&src, b"MZ\x90\x00fake").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_ARCHIVED);
@@ -447,9 +483,9 @@ mod tests {
         let src = dir.path().join("report.txt");
         std::fs::write(&src, "季度报告内容").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_WAITING_MODEL);
@@ -471,7 +507,7 @@ mod tests {
         let mut cfg = test_cfg(&root);
         cfg.library_root = "   ".to_string();
 
-        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_ERROR);
@@ -493,7 +529,7 @@ mod tests {
             ..Default::default()
         });
 
-        process_item(&detected(&path.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&path.to_string_lossy(), &root), &mut cfg, &store, None);
         assert_eq!(store.counts().unwrap().total, 0);
     }
 
@@ -502,12 +538,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
 
         process_item(
             &detected(&dir.path().join("gone.txt").to_string_lossy(), &root),
-            &cfg,
+            &mut cfg,
             &store,
+            None,
         );
         assert_eq!(store.counts().unwrap().total, 0);
     }
@@ -519,11 +556,11 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "内容").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
         let item = detected(&path.to_string_lossy(), &root);
 
-        process_item(&item, &cfg, &store);
-        process_item(&item, &cfg, &store);
+        process_item(&item, &mut cfg, &store, None);
+        process_item(&item, &mut cfg, &store, None);
         let counts = store.counts().unwrap();
         assert_eq!(counts.total, 1);
         assert_eq!(counts.waiting_model, 1);
@@ -537,10 +574,10 @@ mod tests {
         let src = dir.path().join("note.txt");
         std::fs::write(&src, "重试内容").unwrap();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &cfg, &store);
-        retry_waiting_model(&store, &cfg);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
+        retry_waiting_model(&store, &mut cfg, None);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_WAITING_MODEL);
@@ -554,24 +591,24 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let store = Store::open_in_memory().unwrap();
-        let cfg = test_cfg(&root);
+        let mut cfg = test_cfg(&root);
 
         // 1) 规则命中 → archived。
         let exe = dir.path().join("tool.exe");
         std::fs::write(&exe, b"MZ").unwrap();
-        process_item(&detected(&exe.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&exe.to_string_lossy(), &root), &mut cfg, &store, None);
 
         // 2) 库根为空 → error。
         let mut bad_cfg = cfg.clone();
         bad_cfg.library_root = String::new();
         let txt = dir.path().join("x.txt");
         std::fs::write(&txt, "x").unwrap();
-        process_item(&detected(&txt.to_string_lossy(), &root), &bad_cfg, &store);
+        process_item(&detected(&txt.to_string_lossy(), &root), &mut bad_cfg, &store, None);
 
         // 3) 模型离线 → waiting_model。
         let txt2 = dir.path().join("y.txt");
         std::fs::write(&txt2, "y").unwrap();
-        process_item(&detected(&txt2.to_string_lossy(), &root), &cfg, &store);
+        process_item(&detected(&txt2.to_string_lossy(), &root), &mut cfg, &store, None);
 
         let counts = store.counts().unwrap();
         assert_eq!(counts.archived, 1);

@@ -1,14 +1,16 @@
 //! LLM 分类器（DESIGN.md ⑤）：OpenAI 兼容客户端 + 提示词构建 + JSON 结果校验。
 //!
 //! RAG（OpenViking 检索相似文件）是 v0.2 的事；本版分类只依据
-//! 类目树 + 文件元数据 + 内容摘要。模型输出必须通过校验（类目真实存在、
-//! 置信度合法等），校验失败最多重试 2 次。
+//! 类目树 + 文件元数据 + 内容摘要。模型输出必须通过校验（置信度合法等），
+//! 校验失败最多重试 2 次。类目允许模型建议新路径（sanitize 校验后由
+//! 管线/审核流程创建，见 config::sanitize_category_path）。
 
+use std::time::Instant;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::config::{Category, ModelConfig, category_exists};
+use crate::config::{Category, ModelConfig, category_exists, sanitize_category_path};
 
 /// 分类请求上下文（文件元数据 + 内容摘要 + 类目树）。
 pub struct ClassifyInput<'a> {
@@ -61,7 +63,8 @@ pub fn build_prompt(input: &ClassifyInput) -> String {
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
     p.push_str("## 类目树\n");
-    p.push_str("category 必须从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）：\n");
+    p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
+    p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
     p.push_str(&render_categories(input.categories));
     p.push_str("\n## 命名规范\n");
     p.push_str("{日期}_{来源}_{主题}[_v{版本}].{扩展名}，例：2026-12-18_微信_量子计算综述_v1.pdf。\n");
@@ -84,7 +87,7 @@ pub fn build_prompt(input: &ClassifyInput) -> String {
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
     p.push_str("{\"category\": \"类目完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
     p.push_str("要求：\n");
-    p.push_str("1. category 必须是上面类目树中真实存在的路径。\n");
+    p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
     p.push_str("2. tags 给 2-5 个简洁的中文标签。\n");
     p.push_str("3. confidence 是 0 到 1 之间的小数，表示你的确定程度。\n");
     p.push_str("4. 拿不准时 confidence 给低值，reason 说明不确定原因。\n");
@@ -102,25 +105,30 @@ fn strip_code_fence(s: &str) -> &str {
 
 /// 解析并校验模型输出（纯函数，便于测试）。
 ///
-/// 校验点：JSON 合法、category 存在于类目树、confidence 截断到 0..1、
-/// tags 去空去重限量、new_name 的 "null" 字符串视为无建议。
+/// 校验点：JSON 合法、category 为树内路径或合法的新类目建议（sanitize 后返回）、
+/// confidence 截断到 0..1、tags 去空去重限量、new_name 的 "null" 字符串视为无建议。
 pub fn parse_result(text: &str, categories: &[Category]) -> Result<ClassifyResult, String> {
     let json_str = strip_code_fence(text.trim());
     let value: Value =
         serde_json::from_str(json_str).map_err(|e| format!("模型输出不是合法 JSON: {e}"))?;
 
-    let category = value
+    let category_raw = value
         .get("category")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    if category.is_empty() {
+    if category_raw.is_empty() {
         return Err("模型输出缺少 category 字段".to_string());
     }
-    if !category_exists(categories, &category) {
-        return Err(format!("类目不存在于类目树: {category}"));
-    }
+    // 树内路径原样使用；否则视为模型的新类目建议，sanitize 校验（非法则重试）。
+    let category = if category_exists(categories, &category_raw) {
+        category_raw
+    } else {
+        sanitize_category_path(&category_raw).ok_or_else(|| {
+            format!("类目路径不合法（最多两级，每段 20 字以内，不含 \\ / : * ? \" < > |）: {category_raw}")
+        })?
+    };
 
     let mut tags: Vec<String> = value
         .get("tags")
@@ -184,6 +192,19 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// 给请求加 Bearer 鉴权头（api_key 为空则不加）。
+fn apply_auth(
+    req: reqwest::blocking::RequestBuilder,
+    api_key: &str,
+) -> reqwest::blocking::RequestBuilder {
+    let key = api_key.trim();
+    if key.is_empty() {
+        req
+    } else {
+        req.bearer_auth(key)
+    }
+}
+
 /// 调用 OpenAI 兼容接口分类（阻塞式，供串行队列线程使用）。
 ///
 /// 网络错误/服务错误立即返回（文件转入 waiting_model 等待重试）；
@@ -210,7 +231,7 @@ pub fn classify(model: &ModelConfig, input: &ClassifyInput) -> Result<ClassifyRe
             "reasoning_effort": "low"
         });
 
-        let resp = match client.post(&url).json(&body).send() {
+        let resp = match apply_auth(client.post(&url).json(&body), &model.api_key).send() {
             Ok(r) => r,
             // 网络错误不重试：模型离线是常态场景，交给 waiting_model 重试机制。
             Err(e) => return Err(format!("模型请求失败: {e}")),
@@ -251,7 +272,7 @@ pub fn classify(model: &ModelConfig, input: &ClassifyInput) -> Result<ClassifyRe
 }
 
 /// 探测模型服务是否在线（GET /v1/models，短超时）。
-pub fn check_online(endpoint: &str) -> bool {
+pub fn check_online(endpoint: &str, api_key: &str) -> bool {
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
@@ -260,11 +281,93 @@ pub fn check_online(endpoint: &str) -> bool {
         Err(_) => return false,
     };
     let url = format!("{}/v1/models", endpoint.trim_end_matches('/'));
-    client
-        .get(url)
+    apply_auth(client.get(url), api_key)
         .send()
         .map(|r| r.status().is_success())
         .unwrap_or(false)
+}
+
+/// 模型连通性测试结果（设置页「测试连接」）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TestResult {
+    /// 补全请求往返耗时（毫秒）。
+    pub latency_ms: u64,
+    /// 模型回复预览（截断到 60 字符）。
+    pub preview: String,
+}
+
+/// 测试模型连接：发一个小补全请求验证连通 + 鉴权 + 生成能力。
+///
+/// 连接失败/服务错误/空回复都返回明确的中文错误（设置页直接展示）。
+pub fn test_model(endpoint: &str, model: &str, api_key: &str) -> Result<TestResult, String> {
+    let base = endpoint.trim_end_matches('/');
+    if base.is_empty() {
+        return Err("接口地址不能为空".to_string());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+
+    let body = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": "请只回复两个字：收到"}],
+        // 推理型模型（如 Qwen4）会先消耗 reasoning tokens，给足余量避免 content 被截断。
+        "max_tokens": 512,
+        "temperature": 0.0,
+        "stream": false
+    });
+    let start = Instant::now();
+    let resp = apply_auth(
+        client.post(format!("{base}/v1/chat/completions")).json(&body),
+        api_key,
+    )
+    .timeout(Duration::from_secs(30))
+    .send();
+    let resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            if e.is_connect() {
+                return Err(format!("无法连接模型服务 {base}: {e}"));
+            }
+            return Err(format!("模型请求失败: {e}"));
+        }
+    };
+    let status = resp.status();
+    let value: Value = resp
+        .json()
+        .map_err(|e| format!("模型响应解析失败: {e}"))?;
+    if !status.is_success() {
+        let detail = value
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if detail.is_empty() {
+            return Err(format!(
+                "模型服务返回 {status}: {}",
+                truncate(&serde_json::to_string(&value).unwrap_or_default(), 200)
+            ));
+        }
+        return Err(format!("模型服务返回 {status}: {detail}"));
+    }
+    let latency_ms = start.elapsed().as_millis() as u64;
+    let content = value
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        let finish = value
+            .pointer("/choices/0/finish_reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        return Err(format!("模型返回空内容（finish_reason: {finish}，请检查模型名称是否正确）"));
+    }
+    Ok(TestResult {
+        latency_ms,
+        preview: truncate(&content, 60),
+    })
 }
 
 #[cfg(test)]
@@ -334,10 +437,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_unknown_category() {
+    fn parse_treats_unknown_category_as_suggestion() {
+        // 树外但合法的路径 → 作为新类目建议接受（M5 起由管线/审核流程创建）。
         let json = r#"{"category": "99-幻觉/不存在", "confidence": 0.9}"#;
-        let err = parse_result(json, &tree()).unwrap_err();
-        assert!(err.contains("类目不存在于类目树"), "unexpected: {err}");
+        let r = parse_result(json, &tree()).unwrap();
+        assert_eq!(r.category, "99-幻觉/不存在");
     }
 
     #[test]
@@ -403,6 +507,7 @@ mod tests {
         let model = ModelConfig {
             endpoint: "http://127.0.0.1:9".to_string(), // discard 端口，必然连接拒绝
             model: "test".to_string(),
+            api_key: String::new(),
             auto_threshold: 0.85,
             max_batch: 5,
         };
@@ -412,6 +517,47 @@ mod tests {
 
     #[test]
     fn check_online_unreachable_is_false() {
-        assert!(!check_online("http://127.0.0.1:9"));
+        assert!(!check_online("http://127.0.0.1:9", ""));
+    }
+
+    #[test]
+    fn parse_accepts_new_category_suggestion() {
+        // 树外路径 → sanitize 后作为新类目建议通过（由管线/审核流程创建）。
+        let json = r#"{"category": "20-知识/健身记录", "confidence": 0.8, "reason": "现有类目无健身"}"#;
+        let r = parse_result(json, &tree()).unwrap();
+        assert_eq!(r.category, "20-知识/健身记录");
+        // 带非法字符 → 清洗后通过。
+        let r = parse_result(
+            r#"{"category": " 40-生活 / 记账:笔记 ", "confidence": 0.7}"#,
+            &tree(),
+        )
+        .unwrap();
+        assert_eq!(r.category, "40-生活/记账笔记");
+    }
+
+    #[test]
+    fn parse_rejects_invalid_new_category() {
+        // 超过两级 → 校验失败（触发重试）。
+        let err = parse_result(r#"{"category": "a/b/c", "confidence": 0.9}"#, &tree()).unwrap_err();
+        assert!(err.contains("类目路径不合法"), "unexpected: {err}");
+        // 全非法字符 → 失败。
+        let err = parse_result(r#"{"category": "***", "confidence": 0.9}"#, &tree()).unwrap_err();
+        assert!(err.contains("类目路径不合法"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn build_prompt_allows_new_categories() {
+        let p = build_prompt(&input(Some("内容")));
+        assert!(p.contains("可以建议一个新类目"));
+        assert!(p.contains("最多两级"));
+        assert!(!p.contains("category 必须是上面类目树中真实存在的路径"));
+    }
+
+    #[test]
+    fn test_model_unreachable_errors() {
+        let err = test_model("http://127.0.0.1:9", "test", "").unwrap_err();
+        assert!(err.contains("无法连接模型服务"), "unexpected: {err}");
+        // 空地址。
+        assert!(test_model("  ", "test", "").is_err());
     }
 }

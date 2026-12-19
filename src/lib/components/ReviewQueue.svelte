@@ -246,11 +246,22 @@
 				{/if}
 				<div class="edit-row">
 					<label class="label" for="cat-{r.id}">建议分类</label>
-					<select id="cat-{r.id}" bind:value={d.category}>
+					<input
+						id="cat-{r.id}"
+						type="text"
+						class="grow"
+						list="cat-options-{r.id}"
+						bind:value={d.category}
+						placeholder="类目路径（可输入新类目）"
+					/>
+					<datalist id="cat-options-{r.id}">
 						{#each categoryOptions as opt}
-							<option value={opt}>{opt}</option>
+							<option value={opt}></option>
 						{/each}
-					</select>
+					</datalist>
+					{#if !categoryOptions.includes(d.category)}
+						<span class="new-cat">采纳后新建类目</span>
+					{/if}
 					<label class="label" for="name-{r.id}">建议名称</label>
 					<input
 						id="name-{r.id}"
@@ -435,10 +446,6 @@
 		white-space: nowrap;
 	}
 
-	.edit-row select {
-		max-width: 260px;
-	}
-
 	.edit-row input[type="text"].grow {
 		flex: 1;
 		min-width: 0;
@@ -479,6 +486,12 @@
 	.reason {
 		font-size: 13px;
 		margin: 4px 0 10px;
+	}
+
+	.new-cat {
+		color: #d29922;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 
 	.card-actions {

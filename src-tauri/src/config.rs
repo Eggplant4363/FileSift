@@ -100,6 +100,10 @@ pub struct ModelConfig {
     /// 模型名（/v1/models 返回的 id）。
     #[serde(default = "default_model_name")]
     pub model: String,
+    /// API 密钥（Bearer 鉴权）。安全约定：永不写入 config.json（skip_serializing），
+    /// 持久化走 Windows 凭据管理器（store_api_key / load_api_key）。
+    #[serde(default, skip_serializing)]
+    pub api_key: String,
     /// 置信度不低于该值的文件自动归档，其余进审核队列。
     #[serde(default = "default_threshold")]
     pub auto_threshold: f64,
@@ -113,6 +117,7 @@ impl Default for ModelConfig {
         Self {
             endpoint: default_endpoint(),
             model: default_model_name(),
+            api_key: String::new(),
             auto_threshold: default_threshold(),
             max_batch: default_max_batch(),
         }
@@ -222,6 +227,76 @@ pub fn category_exists(categories: &[Category], path: &str) -> bool {
     find_category_path(categories, &parts).is_some()
 }
 
+/// 类目路径段的最大长度（字符数）与最大层级数。
+const CATEGORY_SEG_MAX: usize = 20;
+const CATEGORY_DEPTH_MAX: usize = 2;
+
+/// 校验并清洗模型建议的类目路径（纯函数）。
+///
+/// 规则：`/` 分隔、最多两级；每段去空白、剔除 Windows 文件名非法字符
+///（\ : * ? " < > | 与控制字符）、截断到 20 字符；无有效段返回 None。
+pub fn sanitize_category_path(raw: &str) -> Option<String> {
+    let segs: Vec<&str> = raw
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.is_empty() || segs.len() > CATEGORY_DEPTH_MAX {
+        return None;
+    }
+    let cleaned: Vec<String> = segs
+        .iter()
+        .map(|s| {
+            s.chars()
+                .filter(|c| {
+                    !matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()
+                })
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(CATEGORY_SEG_MAX)
+                .collect()
+        })
+        .filter(|s: &String| !s.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cleaned.join("/"))
+}
+
+/// 确保类目路径存在于树中（逐级创建缺失节点）；返回是否新建了节点。
+pub fn ensure_category_path(categories: &mut Vec<Category>, path: &str) -> bool {
+    let segs: Vec<&str> = path
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.is_empty() {
+        return false;
+    }
+    let mut created = false;
+    let mut nodes = categories;
+    for (i, seg) in segs.iter().enumerate() {
+        let idx = match nodes.iter().position(|n| n.name.trim() == *seg) {
+            Some(i) => i,
+            None => {
+                nodes.push(Category {
+                    name: seg.to_string(),
+                    children: Vec::new(),
+                });
+                created = true;
+                nodes.len() - 1
+            }
+        };
+        if i + 1 == segs.len() {
+            break;
+        }
+        nodes = &mut nodes[idx].children;
+    }
+    created
+}
+
 /// 保存前的业务校验（库根必填；阈值与批量上限需合法）。
 pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if cfg.library_root.trim().is_empty() {
@@ -269,12 +344,55 @@ pub fn save_cfg(path: &Path, cfg: &AppConfig) -> Result<(), String> {
 
 /// 读取应用配置（路径由 Tauri 配置目录解析）。
 pub fn load(app: &tauri::AppHandle) -> Result<AppConfig, String> {
-    load_from(&config_file_path(app)?)
+    let mut cfg = load_from(&config_file_path(app)?)?;
+    // API 密钥只存 Windows 凭据管理器（配置文件从不落盘明文密钥）。
+    cfg.model.api_key = load_api_key();
+    Ok(cfg)
 }
 
 /// 保存应用配置。
 pub fn save(app: &tauri::AppHandle, cfg: &AppConfig) -> Result<(), String> {
-    save_cfg(&config_file_path(app)?, cfg)
+    save_cfg(&config_file_path(app)?, cfg)?;
+    store_api_key(&cfg.model.api_key)
+}
+
+// ---- API 密钥持久化（Windows 凭据管理器）----
+
+const KEYRING_SERVICE: &str = "FileSift";
+const KEYRING_USER: &str = "model_api_key";
+
+/// 从凭据管理器读取 API 密钥；不存在或不可用时返回空串（不阻塞启动）。
+pub fn load_api_key() -> String {
+    match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        Ok(entry) => match entry.get_password() {
+            Ok(key) => key,
+            Err(keyring::Error::NoEntry) => String::new(),
+            Err(e) => {
+                log::warn!("读取凭据管理器失败: {e}");
+                String::new()
+            }
+        },
+        Err(e) => {
+            log::warn!("创建凭据管理器条目失败: {e}");
+            String::new()
+        }
+    }
+}
+
+/// 写入或删除 API 密钥（空 = 删除）。config.json 永不包含密钥。
+pub fn store_api_key(key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| format!("凭据管理器不可用: {e}"))?;
+    if key.trim().is_empty() {
+        match entry.delete_password() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("删除 API 密钥失败: {e}")),
+        }
+    } else {
+        entry
+            .set_password(key.trim())
+            .map_err(|e| format!("写入 API 密钥失败: {e}"))
+    }
 }
 
 fn write_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
@@ -411,6 +529,72 @@ mod tests {
     }
 
     #[test]
+    fn api_key_never_written_to_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let mut cfg = AppConfig::default();
+        cfg.library_root = r"D:\库".to_string();
+        cfg.model.api_key = "sk-secret-123".to_string();
+
+        save_cfg(&path, &cfg).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("api_key"), "密钥不应写入配置文件: {text}");
+        assert!(!text.contains("sk-secret-123"));
+
+        // 反序列化仍接受外部传入的 api_key（前端保存路径需要）。
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.model.api_key, "", "文件读取后密钥应为空");
+        let from_json: AppConfig = serde_json::from_str(
+            r#"{"library_root": "D:/库", "model": {"api_key": "sk-x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(from_json.model.api_key, "sk-x");
+    }
+
+    #[test]
+    fn sanitize_category_path_rules() {
+        assert_eq!(
+            sanitize_category_path(" 20-知识/健身记录 ").as_deref(),
+            Some("20-知识/健身记录")
+        );
+        // 非法字符剔除（: * ? " < > | 移除，其余保留）。
+        assert_eq!(
+            sanitize_category_path(r#"10-项目/健身:a*b?c"d<e>f|g"#).as_deref(),
+            Some("10-项目/健身abcdefg")
+        );
+        // 超过两级 → None（触发模型重试）。
+        assert_eq!(sanitize_category_path("a/b/c"), None);
+        // 空路径 / 全非法 → None。
+        assert_eq!(sanitize_category_path(""), None);
+        assert_eq!(sanitize_category_path("///"), None);
+        // 超长段截断到 20 字符。
+        let long = "知".repeat(30);
+        let out = sanitize_category_path(&long).unwrap();
+        assert_eq!(out.chars().count(), 20);
+        // 多级空白合并后仍合法。
+        assert_eq!(sanitize_category_path(" 10-项目 / 新方向 ").as_deref(), Some("10-项目/新方向"));
+    }
+
+    #[test]
+    fn ensure_category_path_creates_and_detects() {
+        let mut tree = default_categories();
+        // 已存在 → false。
+        assert!(!ensure_category_path(&mut tree, "20-知识"));
+        assert!(!ensure_category_path(&mut tree, "10-项目/Basalt"));
+        // 新建顶层 → true。
+        assert!(ensure_category_path(&mut tree, "40-生活"));
+        assert!(category_exists(&tree, "40-生活"));
+        // 新建子类目 → true，父节点不变。
+        assert!(ensure_category_path(&mut tree, "40-生活/健身"));
+        assert!(category_exists(&tree, "40-生活/健身"));
+        assert_eq!(tree.len(), 5);
+        // 重复创建 → false。
+        assert!(!ensure_category_path(&mut tree, "40-生活/健身"));
+        // 空路径 → false。
+        assert!(!ensure_category_path(&mut tree, ""));
+    }
+
+    #[test]
     fn category_path_lookup() {
         let tree = default_categories();
         assert_eq!(
@@ -432,4 +616,4 @@ mod tests {
         assert!(!category_exists(&tree, "20-知识/不存在"));
         assert!(!category_exists(&tree, ""));
     }
-}
+}

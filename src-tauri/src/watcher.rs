@@ -165,7 +165,7 @@ fn spawn_watcher(inboxes: &[InboxFolder], tx: Sender<Detected>) -> Result<Recomm
 }
 
 /// 启动管线工作线程：串行处理检测到的文件，支持配置热更新与模型空闲重试。
-pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig) -> PipelineHandle {
+pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig, config_path: Option<PathBuf>) -> PipelineHandle {
     let (tx_detected, rx_detected) = channel::<Detected>();
     let (tx_cmd, rx_cmd) = channel::<PipelineCmd>();
 
@@ -188,7 +188,7 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig) -> PipelineHandle {
                 let mut idle = false;
                 while !idle {
                     match rx_detected.recv_timeout(Duration::from_millis(200)) {
-                        Ok(item) => process_item(&item, &cfg, &store),
+                        Ok(item) => process_item(&item, &mut cfg, &store, config_path.as_deref()),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => idle = true,
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                     }
@@ -225,7 +225,7 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig) -> PipelineHandle {
                 // 空闲时的模型重试：模型恢复后自动补分类 waiting_model 的文件。
                 if last_model_retry.elapsed() >= crate::queue::MODEL_RETRY_INTERVAL {
                     last_model_retry = Instant::now();
-                    crate::queue::retry_waiting_model(&store, &cfg);
+                    crate::queue::retry_waiting_model(&store, &mut cfg, config_path.as_deref());
                 }
             }
         })

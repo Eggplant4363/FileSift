@@ -61,7 +61,11 @@ pub fn run() {
                 log::error!("配置加载失败，管线以默认配置启动: {e}");
                 config::AppConfig::default()
             });
-            let handle = watcher::spawn_worker(Arc::clone(&store), cfg.clone());
+            let handle = watcher::spawn_worker(
+                Arc::clone(&store),
+                cfg.clone(),
+                config::config_file_path(app.handle()).ok(),
+            );
             let enabled_inboxes = cfg.inbox_folders.iter().filter(|i| i.enabled).count();
             app.manage(Pipeline {
                 store,
@@ -88,6 +92,8 @@ pub fn run() {
             commands::reject_review,
             commands::undo_archive,
             commands::check_model,
+            commands::get_api_key,
+            commands::test_model,
             commands::list_activity
         ])
         .run(tauri::generate_context!())
