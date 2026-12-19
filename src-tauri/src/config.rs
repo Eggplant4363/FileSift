@@ -301,11 +301,12 @@ pub fn ensure_category_path(categories: &mut Vec<Category>, path: &str) -> bool 
     created
 }
 
-/// 保存前的业务校验（库根必填；阈值与批量上限需合法）。
+/// 保存前的业务校验（阈值与批量上限需合法）。
+///
+/// 库根允许为空：新装用户可能先配模型/OpenViking 密钥再设库根，
+/// 管线在库根未配置时会把文件标记错误并提示（queue 运行时守卫），
+/// 状态栏也持续显示「库根未配置」警告，保存阶段不强制。
 pub fn validate(cfg: &AppConfig) -> Result<(), String> {
-    if cfg.library_root.trim().is_empty() {
-        return Err("库根目录不能为空，请先设置文件库的存放位置".to_string());
-    }
     if !(0.0..=1.0).contains(&cfg.model.auto_threshold) {
         return Err("自动归档阈值必须在 0 到 1 之间".to_string());
     }
@@ -538,8 +539,9 @@ mod tests {
         cfg.library_root = r"D:\库".to_string();
         assert!(validate(&cfg).is_ok());
 
+        // 库根为空允许保存（新装先配密钥场景；运行时守卫兜底）。
         cfg.library_root = "   ".to_string();
-        assert!(validate(&cfg).is_err());
+        assert!(validate(&cfg).is_ok());
 
         cfg.library_root = r"D:\库".to_string();
         cfg.model.auto_threshold = 1.5;
