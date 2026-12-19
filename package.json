@@ -1,6 +1,6 @@
 {
   "name": "filesift",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "大模型驱动的文件分类归档助手",
   "type": "module",
   "scripts": {
