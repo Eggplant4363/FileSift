@@ -110,6 +110,14 @@ pub struct ModelConfig {
     /// 单批处理文件数上限。
     #[serde(default = "default_max_batch")]
     pub max_batch: u32,
+    /// 允许大模型自动创建新类目：开启时高置信的新类目建议自动建类并持久化；
+    /// 关闭时提示词限定只能从现有类目选择，仍产出的新类目建议转审核队列。
+    #[serde(default = "default_true")]
+    pub auto_create_categories: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for ModelConfig {
@@ -120,6 +128,7 @@ impl Default for ModelConfig {
             api_key: String::new(),
             auto_threshold: default_threshold(),
             max_batch: default_max_batch(),
+            auto_create_categories: default_true(),
         }
     }
 }
@@ -155,6 +164,11 @@ pub struct AppConfig {
     pub categories: Vec<Category>,
     pub model: ModelConfig,
     pub openviking: OpenVikingConfig,
+    /// 监视启动（含配置保存后的监视重建）时是否扫描收件箱已有文件：
+    /// 开启则把收件箱中已存在的文件按过滤规则入队处理（台账去重）；
+    /// 关闭（默认）只处理监视启动后新出现的文件。
+    #[serde(default)]
+    pub scan_existing: bool,
 }
 
 impl Default for AppConfig {
@@ -165,6 +179,7 @@ impl Default for AppConfig {
             categories: default_categories(),
             model: ModelConfig::default(),
             openviking: OpenVikingConfig::default(),
+            scan_existing: false,
         }
     }
 }
@@ -434,6 +449,26 @@ fn write_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn m7_toggles_defaults_and_roundtrip() {
+        // 默认值：允许新建类目、不扫描已有文件。
+        let cfg = AppConfig::default();
+        assert!(cfg.model.auto_create_categories);
+        assert!(!cfg.scan_existing);
+        // 旧配置（两个字段都缺失）→ 取默认值。
+        let parsed: AppConfig = serde_json::from_str(r#"{"library_root": "D:/库"}"#).unwrap();
+        assert!(parsed.model.auto_create_categories);
+        assert!(!parsed.scan_existing);
+        // 显式值往返。
+        let mut cfg2 = AppConfig::default();
+        cfg2.model.auto_create_categories = false;
+        cfg2.scan_existing = true;
+        let text = serde_json::to_string(&cfg2).unwrap();
+        let back: AppConfig = serde_json::from_str(&text).unwrap();
+        assert!(!back.model.auto_create_categories);
+        assert!(back.scan_existing);
+    }
 
     #[test]
     fn default_config_has_para_tree() {

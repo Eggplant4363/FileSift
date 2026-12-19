@@ -1,6 +1,6 @@
 [package]
 name = "filesift"
-version = "0.1.7"
+version = "0.1.8"
 description = "大模型驱动的文件分类归档助手"
 authors = ["orris"]
 edition = "2024"

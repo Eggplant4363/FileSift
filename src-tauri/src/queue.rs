@@ -288,12 +288,33 @@ fn classify_and_file(
                 reason: &result.reason,
             };
             if result.confidence >= cfg.model.auto_threshold {
-                // 高置信 → 自动归档；新类目建议先建类（持久化 + 活动日志）。
-                ensure_new_category(cfg, config_path, &result.category, "管线");
-                if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
-                    activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
-                    if let Err(e2) = store.mark_error(id, &e) {
-                        log::error!("台账更新失败 {file_name}: {e2}");
+                let is_new_category = !config::category_exists(&cfg.categories, &result.category);
+                if is_new_category && !cfg.model.auto_create_categories {
+                    // 自动新建类目已关闭：不建类，转审核队列由用户决定（文件留在收件箱）。
+                    match store.mark_review(id, &fields) {
+                        Ok(()) => activity::record(
+                            "warn",
+                            "审核",
+                            &format!(
+                                "自动新建类目已关闭，进审核队列: {file_name} → {}（模型建议类目）",
+                                result.category
+                            ),
+                        ),
+                        Err(e) => {
+                            activity::record("error", "审核", &format!("写入审核队列失败 {file_name}: {e}"));
+                            if let Err(e2) = store.mark_error(id, &e) {
+                                log::error!("台账更新失败 {file_name}: {e2}");
+                            }
+                        }
+                    }
+                } else {
+                    // 高置信 → 自动归档；新类目建议先建类（持久化 + 活动日志）。
+                    ensure_new_category(cfg, config_path, &result.category, "管线");
+                    if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
+                        activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
+                        if let Err(e2) = store.mark_error(id, &e) {
+                            log::error!("台账更新失败 {file_name}: {e2}");
+                        }
                     }
                 }
             } else {
@@ -616,5 +637,119 @@ mod tests {
         assert_eq!(counts.waiting_model, 1);
         assert_eq!(counts.total, 3);
         let _ = STATUS_REVIEW;
+    }
+    /// 一次性 mock 模型服务：接受一条连接并返回 canned chat completion。
+    fn mock_model_server(content_json: &str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = content_json.to_string();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf); // 不解析请求内容。
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    /// 包装分类 JSON 为 chat completion 响应体。
+    fn chat_response(content: &str) -> String {
+        format!(
+            r#"{{"id":"x","object":"chat.completion","model":"m","choices":[{{"index":0,"message":{{"role":"assistant","content":{}}},"finish_reason":"stop"}}]}}"#,
+            serde_json::json!(content).to_string()
+        )
+    }
+
+    #[test]
+    fn auto_create_on_new_category_archived_and_created() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (endpoint, h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识/量子计算", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = endpoint;
+        cfg.model.auto_create_categories = true;
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        h.join().unwrap();
+        // 新类目已创建，文件已归档移出收件箱。
+        assert!(config::category_exists(&cfg.categories, "20-知识/量子计算"));
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn auto_create_off_new_category_goes_review() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (endpoint, h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识/量子计算", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = endpoint;
+        cfg.model.auto_create_categories = false;
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        h.join().unwrap();
+        // 类目未创建，文件进审核队列并留在收件箱。
+        assert!(!config::category_exists(&cfg.categories, "20-知识/量子计算"));
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_REVIEW);
+        assert!(file.exists());
     }
 }

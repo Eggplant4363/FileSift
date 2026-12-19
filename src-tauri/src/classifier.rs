@@ -59,12 +59,19 @@ fn render_recursive(nodes: &[Category], depth: usize, out: &mut String) {
 }
 
 /// 构建分类提示词（纯函数，便于测试）。
-pub fn build_prompt(input: &ClassifyInput) -> String {
+///
+/// `allow_new_categories` 为 false 时（设置「自动新建类目」关闭），提示词
+/// 限定只能从现有类目选择，并引导低置信输出（转审核队列）。
+pub fn build_prompt(input: &ClassifyInput, allow_new_categories: bool) -> String {
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
     p.push_str("## 类目树\n");
-    p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
-    p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
+    if allow_new_categories {
+        p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
+        p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
+    } else {
+        p.push_str("category 只能从下面的类目树中真实存在的路径中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。不要建议新类目。\n");
+    }
     p.push_str(&render_categories(input.categories));
     p.push_str("\n## 命名规范\n");
     p.push_str("{日期}_{来源}_{主题}[_v{版本}].{扩展名}，例：2026-12-18_微信_量子计算综述_v1.pdf。\n");
@@ -87,7 +94,11 @@ pub fn build_prompt(input: &ClassifyInput) -> String {
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
     p.push_str("{\"category\": \"类目完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
     p.push_str("要求：\n");
-    p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
+    if allow_new_categories {
+        p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
+    } else {
+        p.push_str("1. category 只能使用类目树中真实存在的路径，不要建议新路径；确实没有合适类目时，选择语义最接近的类目并把 confidence 给低（如 0.5），reason 说明现有类目都不合适。\n");
+    }
     p.push_str("2. tags 给 2-5 个简洁的中文标签。\n");
     p.push_str("3. confidence 是 0 到 1 之间的小数，表示你的确定程度。\n");
     p.push_str("4. 拿不准时 confidence 给低值，reason 说明不确定原因。\n");
@@ -210,7 +221,7 @@ fn apply_auth(
 /// 网络错误/服务错误立即返回（文件转入 waiting_model 等待重试）；
 /// 输出校验失败时重试，最多 [`MAX_ATTEMPTS`] 次。
 pub fn classify(model: &ModelConfig, input: &ClassifyInput) -> Result<ClassifyResult, String> {
-    let prompt = build_prompt(input);
+    let prompt = build_prompt(input, model.auto_create_categories);
     let client = reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .build()
@@ -402,7 +413,7 @@ mod tests {
 
     #[test]
     fn build_prompt_contains_key_parts() {
-        let p = build_prompt(&input(Some("量子计算综述内容")));
+        let p = build_prompt(&input(Some("量子计算综述内容")), true);
         assert!(p.contains("10-项目"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
@@ -414,7 +425,7 @@ mod tests {
 
     #[test]
     fn build_prompt_handles_missing_excerpt() {
-        let p = build_prompt(&input(None));
+        let p = build_prompt(&input(None), true);
         assert!(p.contains("未提取到文本内容"));
     }
 
@@ -510,6 +521,7 @@ mod tests {
             api_key: String::new(),
             auto_threshold: 0.85,
             max_batch: 5,
+            auto_create_categories: true,
         };
         let err = classify(&model, &input(Some("内容"))).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");
@@ -547,7 +559,7 @@ mod tests {
 
     #[test]
     fn build_prompt_allows_new_categories() {
-        let p = build_prompt(&input(Some("内容")));
+        let p = build_prompt(&input(Some("内容")), true);
         assert!(p.contains("可以建议一个新类目"));
         assert!(p.contains("最多两级"));
         assert!(!p.contains("category 必须是上面类目树中真实存在的路径"));
@@ -559,5 +571,16 @@ mod tests {
         assert!(err.contains("无法连接模型服务"), "unexpected: {err}");
         // 空地址。
         assert!(test_model("  ", "test", "").is_err());
+    }
+    #[test]
+    fn prompt_gates_new_category_suggestion() {
+        let input = input(Some("内容"));
+        let on = build_prompt(&input, true);
+        assert!(on.contains("可以建议一个新类目"));
+        let off = build_prompt(&input, false);
+        assert!(!off.contains("可以建议一个新类目"));
+        assert!(off.contains("不要建议新类目"));
+        assert!(off.contains("不要建议新路径"));
+        assert!(off.contains("confidence 给低"));
     }
 }

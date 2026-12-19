@@ -266,6 +266,19 @@ impl Store {
         Ok(Some(conn.last_insert_rowid()))
     }
 
+    /// 台账是否已有该路径的记录（扫描已有文件时去重用）。
+    pub fn path_exists(&self, source_path: &str) -> Result<bool, String> {
+        let conn = self.lock()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM files WHERE source_path = ?1",
+                params![source_path],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(exists.is_some())
+    }
+
     /// 标记已提取，写入类型与摘要。
     pub fn mark_extracted(&self, id: i64, kind: &str, excerpt: Option<&str>) -> Result<(), String> {
         let conn = self.lock()?;
@@ -771,5 +784,15 @@ mod tests {
         assert_eq!(counts.total, 4);
         assert_eq!(counts.error, 0);
         assert_eq!(counts.waiting_model, 0);
+    }
+    #[test]
+    fn path_exists_reflects_insert() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.path_exists(r"D:\Inbox\a.txt").unwrap());
+        store
+            .insert_new(r"D:\Inbox\a.txt", r"D:\Inbox", "h", "txt", 1)
+            .unwrap();
+        assert!(store.path_exists(r"D:\Inbox\a.txt").unwrap());
+        assert!(!store.path_exists(r"D:\Inbox\b.txt").unwrap());
     }
 }

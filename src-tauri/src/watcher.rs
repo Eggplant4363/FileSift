@@ -118,6 +118,66 @@ pub fn scan_event(event: &Event, inboxes: &[InboxFolder]) -> Vec<Detected> {
     filter_paths(&event.paths, is_cm, inboxes)
 }
 
+/// 递归枚举 root 下的文件（每层排序保证入队顺序稳定；不可读目录跳过）。
+fn walk_files(root: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let path = entry.path();
+            if ft.is_dir() {
+                dirs.push(path);
+            } else if ft.is_file() {
+                files.push(path);
+            }
+        }
+        files.sort();
+        out.extend(files);
+        if recursive {
+            stack.extend(dirs);
+        }
+    }
+    out
+}
+
+/// 扫描收件箱已有文件（scan_existing 开关）：按规则过滤 + 跳过台账已有路径，
+/// 送入检测队列。返回入队数量。监视启动与配置保存后的监视重建时调用。
+pub fn scan_existing(store: &Store, cfg: &AppConfig, tx: &Sender<Detected>) -> usize {
+    let mut count = 0;
+    for inbox in cfg.inbox_folders.iter().filter(|i| i.enabled && !i.path.trim().is_empty()) {
+        let root = Path::new(&inbox.path);
+        if !root.is_dir() {
+            continue;
+        }
+        for path in walk_files(root, inbox.recursive) {
+            if !should_detect(&path, root, inbox) {
+                continue;
+            }
+            let path_str = path.to_string_lossy().into_owned();
+            if store.path_exists(&path_str).unwrap_or(false) {
+                continue; // 台账已有记录（已归档/审核中/等待模型），不再入队。
+            }
+            if tx
+                .send(Detected {
+                    path: path_str,
+                    inbox: inbox.path.clone(),
+                })
+                .is_err()
+            {
+                return count;
+            }
+            count += 1;
+        }
+    }
+    count
+}
+
 /// 创建 notify watcher 并登记所有启用且存在的收件箱目录。
 fn spawn_watcher(inboxes: &[InboxFolder], tx: Sender<Detected>) -> Result<RecommendedWatcher, String> {
     let snapshot = inboxes.to_vec();
@@ -181,6 +241,13 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig, config_path: Option<PathB
                     None
                 }
             };
+            // 扫描收件箱已有文件（开关开启时）：启动即把存量文件入队。
+            if cfg.scan_existing {
+                let n = scan_existing(&store, &cfg, &tx_detected);
+                if n > 0 {
+                    crate::activity::record("info", "监视", &format!("扫描已有文件: {n} 个入队"));
+                }
+            }
             // 上次模型重试时间（启动后先等一个周期，避免抢占首屏处理）。
             let mut last_model_retry = Instant::now();
             loop {
@@ -215,6 +282,17 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig, config_path: Option<PathB
                             }
                         };
                         log::info!("watcher 重建完成: active={}", watcher.is_some());
+                        // 配置保存后重扫已有文件（台账去重；开关开启时）。
+                        if cfg.scan_existing {
+                            let n = scan_existing(&store, &cfg, &tx_detected);
+                            if n > 0 {
+                                crate::activity::record(
+                                    "info",
+                                    "监视",
+                                    &format!("重配置后扫描已有文件: {n} 个入队"),
+                                );
+                            }
+                        }
                     }
                     Ok(PipelineCmd::Shutdown) => {
                         log::info!("管线工作线程退出");
@@ -237,6 +315,8 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig, config_path: Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store;
+    use tempfile::TempDir;
 
     fn inbox(path: &str) -> InboxFolder {
         InboxFolder {
@@ -341,5 +421,58 @@ mod tests {
         let inboxes = vec![inbox("")];
         let out = filter_paths(&[p(r"D:\Inbox\a.txt")], true, &inboxes);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn scan_existing_enqueues_filtered_files() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        std::fs::write(root.join("b.md"), "b").unwrap();
+        std::fs::write(root.join("~$lock.docx"), "x").unwrap(); // 跳过：锁文件
+        std::fs::write(root.join("c.tmp"), "x").unwrap(); // 跳过：临时文件
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("d.txt"), "d").unwrap(); // 非递归：跳过
+        let store = Store::open_in_memory().unwrap();
+        let (tx, rx) = channel::<Detected>();
+        let mut cfg = AppConfig::default();
+        cfg.inbox_folders = vec![inbox(&root.to_string_lossy())];
+        let n = scan_existing(&store, &cfg, &tx);
+        assert_eq!(n, 2); // 只有 a.txt 和 b.md
+        let mut got: Vec<String> = rx.try_iter().map(|d| d.path).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                root.join("a.txt").to_string_lossy().into_owned(),
+                root.join("b.md").to_string_lossy().into_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_existing_recursive_and_dedup() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("d.txt"), "d").unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        // a.txt 已在台账 → 去重跳过。
+        store
+            .insert_new(&root.join("a.txt").to_string_lossy(), "", "h", "txt", 1)
+            .unwrap();
+        let (tx, rx) = channel::<Detected>();
+        let mut ib = inbox(&root.to_string_lossy());
+        ib.recursive = true;
+        let mut cfg = AppConfig::default();
+        cfg.inbox_folders = vec![ib];
+        let n = scan_existing(&store, &cfg, &tx);
+        assert_eq!(n, 1); // 只剩 sub/d.txt
+        let got: Vec<String> = rx.try_iter().map(|d| d.path).collect();
+        assert_eq!(
+            got,
+            vec![root.join("sub").join("d.txt").to_string_lossy().into_owned()]
+        );
     }
 }

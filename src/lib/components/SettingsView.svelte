@@ -177,7 +177,14 @@
 				<p class="muted">还没有收件箱。添加微信/QQ 的文件接收目录或下载目录。</p>
 			{/each}
 			<button onclick={onAddInbox}>＋ 添加收件箱</button>
-			<p class="hint">v0.1（M2 里程碑）开始生效：软件将监视这些文件夹中的新文件并自动分类归档。</p>
+			<div class="row">
+				<label class="label" for="scan-existing">扫描已有文件</label>
+				<input id="scan-existing" type="checkbox" bind:checked={draft.scan_existing} />
+			</div>
+			<p class="hint">
+				软件将监视这些文件夹中的新文件并自动分类归档。开启「扫描已有文件」后，收件箱中已存在的
+				文件也会在监视启动或保存设置时入队处理（台账去重，不会重复归档）。
+			</p>
 		</section>
 
 		<section class="card">
@@ -238,9 +245,14 @@
 				<label class="label" for="max-batch">批量处理上限</label>
 				<input id="max-batch" type="number" min="1" max="20" bind:value={draft.model.max_batch} />
 			</div>
+			<div class="row">
+				<label class="label" for="auto-create-cats">自动新建类目</label>
+				<input id="auto-create-cats" type="checkbox" bind:checked={draft.model.auto_create_categories} />
+			</div>
 			<p class="hint">
-				置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。API 密钥只存入 Windows
-				凭据管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。
+				置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。开启「自动新建类目」时，大模型
+				建议的新类目在高置信下自动创建并持久化；关闭则新类目建议一律进审核队列由你决定。API
+				密钥只存入 Windows 凭据管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。
 			</p>
 		</section>
 
