@@ -3,6 +3,7 @@
 	import TopBar from "$lib/components/TopBar.svelte";
 	import LibraryView from "$lib/components/LibraryView.svelte";
 	import ReviewQueue from "$lib/components/ReviewQueue.svelte";
+	import ActivityLog from "$lib/components/ActivityLog.svelte";
 	import SettingsView from "$lib/components/SettingsView.svelte";
 	import { app, loadConfig } from "$lib/app-state.svelte";
 
@@ -19,6 +20,8 @@
 			<LibraryView />
 		{:else if app.view === "review"}
 			<ReviewQueue />
+		{:else if app.view === "log"}
+			<ActivityLog />
 		{:else}
 			<SettingsView />
 		{/if}

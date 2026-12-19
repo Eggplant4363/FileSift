@@ -7,7 +7,7 @@
 并归档到 PARA 结构的文件库中；低置信度文件进入人工审核队列，全程可撤销。
 
 - 设计文档：[docs/DESIGN.md](docs/DESIGN.md)
-- 当前版本：v0.1.2（M3：LLM 分类 → 置信度分流 → 移动/重命名/撤销）
+- 当前版本：v0.1.3（M4：审核卡片 UI + 活动日志 + NSIS 打包）
 
 ## 开发
 
@@ -27,13 +27,14 @@ pnpm tauri dev        # 开发模式（需要 Rust 工具链与 WebView2）
 ```bash
 pnpm test                   # 前端单元测试（vitest：types / api / app-state）
 pnpm test:coverage          # 带覆盖率报告
-cd src-tauri && cargo test  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列 / 分类 / 规则 / 归档）
+cd src-tauri && cargo test  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列 / 分类 / 规则 / 归档 / 活动日志）
 ```
 
 ## 构建
 
 ```bash
-pnpm tauri build      # 安装包产物位于 src-tauri/target/release/bundle/
+pnpm tauri build --bundles nsis  # NSIS 安装包（需 makensis 在 PATH）
+# 产物复制到 dist/FileSift-<ver>-setup.exe（沿用 BasaltMonitor 惯例）
 ```
 
 ## 技术栈

@@ -195,10 +195,14 @@ pub fn spawn_worker(store: Arc<Store>, cfg: AppConfig) -> PipelineHandle {
                 }
                 match rx_cmd.try_recv() {
                     Ok(PipelineCmd::Reconfigure(new)) => {
-                        log::info!(
-                            "管线重配置: 收件箱 {} 个, 库根 '{}'",
-                            new.inbox_folders.len(),
-                            new.library_root
+                        crate::activity::record(
+                            "info",
+                            "设置",
+                            &format!(
+                                "管线重配置: 收件箱 {} 个, 库根 '{}'",
+                                new.inbox_folders.len(),
+                                new.library_root
+                            ),
                         );
                         cfg = new;
                         // 先显式停止旧监视，再重建。

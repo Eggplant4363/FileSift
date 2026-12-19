@@ -230,6 +230,9 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if !(0.0..=1.0).contains(&cfg.model.auto_threshold) {
         return Err("自动归档阈值必须在 0 到 1 之间".to_string());
     }
+    if cfg.model.model.trim().is_empty() {
+        return Err("模型名称不能为空（/v1/models 返回的模型 id）".to_string());
+    }
     if cfg.model.max_batch == 0 {
         return Err("批量处理上限必须大于 0".to_string());
     }
@@ -397,6 +400,11 @@ mod tests {
         cfg.model.auto_threshold = -0.1;
         assert!(validate(&cfg).is_err());
         cfg.model.auto_threshold = 0.85;
+
+        cfg.model.model = "  ".to_string();
+        assert!(validate(&cfg).is_err());
+        cfg.model.model = "Qwen4-35B-A3B".to_string();
+        assert!(validate(&cfg).is_ok());
 
         cfg.model.max_batch = 0;
         assert!(validate(&cfg).is_err());

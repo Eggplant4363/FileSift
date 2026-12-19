@@ -111,3 +111,27 @@ export interface LedgerRecord {
 	dest_path: string | null;
 	archived_ms: number | null;
 }
+
+/** 活动日志条目（与 Rust activity::ActivityEvent 对应）。 */
+export interface ActivityEvent {
+	ms: number;
+	/** 级别：info / ok / warn / error。 */
+	level: string;
+	/** 来源（管线 / 审核 / 设置 / 启动）。 */
+	source: string;
+	message: string;
+}
+
+/** 类目树扁平化为全部路径列表（含中间层级），供下拉选择。 */
+export function flattenCategories(categories: Category[]): string[] {
+	const out: string[] = [];
+	const walk = (nodes: Category[], prefix: string) => {
+		for (const n of nodes) {
+			const p = prefix ? `${prefix}/${n.name}` : n.name;
+			out.push(p);
+			walk(n.children, p);
+		}
+	};
+	walk(categories, "");
+	return out;
+}

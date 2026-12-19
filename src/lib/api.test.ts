@@ -12,6 +12,7 @@ import {
 	getRecentRecords,
 	listFolder,
 	listReviewQueue,
+	listActivity,
 	readTextPreview,
 	rejectReview,
 	saveConfig,
@@ -110,20 +111,22 @@ describe("api 命令封装", () => {
 		expect(invokeSpy).toHaveBeenLastCalledWith("list_review_queue", { limit: 5 });
 	});
 
-	it("approveReview 透传 id 与可选覆写参数", async () => {
+	it("approveReview 透传 id 与可选覆写参数（含标签）", async () => {
 		invokeSpy.mockResolvedValue("D:\\库\\10-项目\\a.txt");
-		const dest = await approveReview(3, "10-项目/Basalt", "a.txt");
+		const dest = await approveReview(3, "10-项目/Basalt", "a.txt", ["甲", "乙"]);
 		expect(dest).toBe("D:\\库\\10-项目\\a.txt");
 		expect(invokeSpy).toHaveBeenCalledWith("approve_review", {
 			id: 3,
 			category: "10-项目/Basalt",
-			newName: "a.txt"
+			newName: "a.txt",
+			tags: ["甲", "乙"]
 		});
 		await approveReview(4);
 		expect(invokeSpy).toHaveBeenLastCalledWith("approve_review", {
 			id: 4,
 			category: undefined,
-			newName: undefined
+			newName: undefined,
+			tags: undefined
 		});
 	});
 
@@ -145,5 +148,13 @@ describe("api 命令封装", () => {
 		const online = await checkModel();
 		expect(online).toBe(true);
 		expect(invokeSpy).toHaveBeenCalledWith("check_model");
+	});
+
+	it("listActivity 默认 limit 200 并可透传", async () => {
+		invokeSpy.mockResolvedValue([]);
+		await listActivity();
+		expect(invokeSpy).toHaveBeenCalledWith("list_activity", { limit: 200 });
+		await listActivity(10);
+		expect(invokeSpy).toHaveBeenLastCalledWith("list_activity", { limit: 10 });
 	});
 });

@@ -5,6 +5,7 @@
 	const nav = [
 		{ id: "library", label: "文件库" },
 		{ id: "review", label: "审核队列" },
+		{ id: "log", label: "活动日志" },
 		{ id: "settings", label: "设置" }
 	] as const;
 
@@ -34,7 +35,18 @@
 			{#if app.pipelineStatus}
 				待处理 {app.pipelineStatus.queued} · 已归档 {app.pipelineStatus.archived}
 				{#if app.pipelineStatus.review > 0}
-					· <span class="accent-text">待审核 {app.pipelineStatus.review}</span>
+					· <span
+						class="accent-text clickable"
+						role="button"
+						tabindex="0"
+						title="点击直达审核队列"
+						onclick={() => setView("review")}
+						onkeydown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								setView("review");
+							}
+						}}>待审核 {app.pipelineStatus.review}</span>
 				{/if}
 				{#if app.pipelineStatus.waiting_model > 0}
 					· <span class="warn-text">等模型 {app.pipelineStatus.waiting_model}</span>
@@ -122,5 +134,10 @@
 
 	.dot.offline {
 		background: var(--danger);
+	}
+
+	.clickable {
+		cursor: pointer;
+		text-decoration: underline dotted;
 	}
 </style>

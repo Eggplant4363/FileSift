@@ -3,7 +3,7 @@
 import { checkModel, getConfig, getPipelineStatus } from "./api";
 import type { AppConfig, PipelineStatus } from "./types";
 
-export type View = "library" | "review" | "settings";
+export type View = "library" | "review" | "settings" | "log";
 
 export interface AppState {
 	config: AppConfig | null;

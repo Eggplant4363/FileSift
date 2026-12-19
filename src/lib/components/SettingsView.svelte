@@ -9,9 +9,14 @@
 	let toast = $state("");
 	let toastError = $state(false);
 
+	/** AppConfig 是纯 JSON 数据：JSON 克隆避免 structuredClone 对 $state 代理的兼容问题。 */
+	function cloneConfig(cfg: AppConfig): AppConfig {
+		return JSON.parse(JSON.stringify(cfg)) as AppConfig;
+	}
+
 	$effect(() => {
 		const cfg = app.config;
-		if (cfg && draft === null) draft = structuredClone(cfg);
+		if (cfg && draft === null) draft = cloneConfig(cfg);
 	});
 
 	async function pickDir(): Promise<string | null> {
@@ -48,6 +53,10 @@
 
 	async function onSave() {
 		if (!draft) return;
+		if (!draft.model.model.trim()) {
+			showToast("模型名称不能为空", true);
+			return;
+		}
 		if (
 			!Number.isFinite(draft.model.auto_threshold) ||
 			draft.model.auto_threshold < 0 ||
@@ -61,8 +70,9 @@
 			return;
 		}
 		try {
-			await saveConfig(structuredClone(draft));
-			setConfig(structuredClone(draft));
+			const snapshot = cloneConfig(draft);
+			await saveConfig(snapshot);
+			setConfig(snapshot);
 			void loadStatus(); // 保存后立即刷新管线状态。
 			showToast("设置已保存");
 		} catch (e) {
@@ -123,6 +133,16 @@
 			<div class="row">
 				<label class="label" for="model-endpoint">接口地址</label>
 				<input id="model-endpoint" type="text" class="grow" bind:value={draft.model.endpoint} />
+			</div>
+			<div class="row">
+				<label class="label" for="model-name">模型名称</label>
+				<input
+					id="model-name"
+					type="text"
+					class="grow"
+					bind:value={draft.model.model}
+					placeholder="Qwen4-35B-A3B"
+				/>
 			</div>
 			<div class="row">
 				<label class="label" for="auto-threshold">自动归档阈值</label>

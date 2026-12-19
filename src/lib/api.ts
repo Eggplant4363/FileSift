@@ -1,6 +1,12 @@
 // 前端调用 Rust 命令的统一封装。
 import { invoke } from "@tauri-apps/api/core";
-import type { AppConfig, FileEntry, LedgerRecord, PipelineStatus } from "./types";
+import type {
+	ActivityEvent,
+	AppConfig,
+	FileEntry,
+	LedgerRecord,
+	PipelineStatus
+} from "./types";
 
 export function getConfig(): Promise<AppConfig> {
 	return invoke<AppConfig>("get_config");
@@ -30,9 +36,14 @@ export function listReviewQueue(limit = 50): Promise<LedgerRecord[]> {
 	return invoke<LedgerRecord[]>("list_review_queue", { limit });
 }
 
-/** 采纳审核建议：按台账建议归档，可覆写类目与文件名。返回归档路径。 */
-export function approveReview(id: number, category?: string, newName?: string): Promise<string> {
-	return invoke<string>("approve_review", { id, category, newName });
+/** 采纳审核建议：按台账建议归档，可覆写类目、文件名与标签。返回归档路径。 */
+export function approveReview(
+	id: number,
+	category?: string,
+	newName?: string,
+	tags?: string[]
+): Promise<string> {
+	return invoke<string>("approve_review", { id, category, newName, tags });
 }
 
 /** 留在收件箱：不移动文件。 */
@@ -48,4 +59,9 @@ export function undoArchive(id: number): Promise<string> {
 /** 探测本地模型是否在线。 */
 export function checkModel(): Promise<boolean> {
 	return invoke<boolean>("check_model");
+}
+
+/** 活动日志（最新在前）。 */
+export function listActivity(limit = 200): Promise<ActivityEvent[]> {
+	return invoke<ActivityEvent[]>("list_activity", { limit });
 }

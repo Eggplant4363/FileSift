@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatSize, formatTime, joinLibraryPath } from "./types";
+import { flattenCategories, formatSize, formatTime, joinLibraryPath, type Category } from "./types";
 
 describe("formatSize", () => {
 	it("小于 1KB 显示字节", () => {
@@ -50,5 +50,27 @@ describe("joinLibraryPath", () => {
 
 	it("无子路径时返回库根本身", () => {
 		expect(joinLibraryPath("D:\\FileSift库", [])).toBe("D:\\FileSift库");
+	});
+});
+
+describe("flattenCategories", () => {
+	const tree: Category[] = [
+		{ name: "10-项目", children: [{ name: "Basalt", children: [] }] },
+		{ name: "20-知识", children: [] },
+		{ name: "90-归档", children: [{ name: "2026", children: [] }] }
+	];
+
+	it("扁平化为全部路径（含中间层级，先序遍历）", () => {
+		expect(flattenCategories(tree)).toEqual([
+			"10-项目",
+			"10-项目/Basalt",
+			"20-知识",
+			"90-归档",
+			"90-归档/2026"
+		]);
+	});
+
+	it("空类目树返回空列表", () => {
+		expect(flattenCategories([])).toEqual([]);
 	});
 });

@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use crate::activity;
 use crate::classifier;
 use crate::config::{self, AppConfig};
 use crate::filer;
@@ -34,11 +35,15 @@ pub fn save_config(
 ) -> Result<(), String> {
     config::validate(&config)?;
     config::save(&app, &config)?;
-    log::info!(
-        "保存配置: 库根 '{}', 收件箱 {} 个, 自动归档阈值 {:.2}",
-        config.library_root,
-        config.inbox_folders.len(),
-        config.model.auto_threshold
+    activity::record(
+        "info",
+        "设置",
+        &format!(
+            "保存配置: 库根 '{}', 收件箱 {} 个, 自动归档阈值 {:.2}",
+            config.library_root,
+            config.inbox_folders.len(),
+            config.model.auto_threshold
+        ),
     );
     // 更新管线运行配置并热更新 watcher（失败不阻塞保存，仅记录）。
     if let Ok(mut guard) = pipeline.cfg.lock() {
@@ -83,6 +88,7 @@ pub fn approve_review(
     id: i64,
     category: Option<String>,
     new_name: Option<String>,
+    tags: Option<Vec<String>>,
 ) -> Result<String, String> {
     let cfg = pipeline
         .cfg
@@ -113,17 +119,44 @@ pub fn approve_review(
         Path::new(&dest_dir),
         &target,
     )?;
+    let tags = normalize_tags(tags.as_ref(), &rec.tags);
     let fields = ClassifyFields {
         category: &category,
-        tags: &rec.tags,
+        tags: &tags,
         new_name: Some(&target),
         summary: &rec.summary,
         confidence: rec.confidence,
         reason: &rec.reason,
     };
     pipeline.store.mark_archived(id, &fields, &dest.to_string_lossy())?;
-    log::info!("审核采纳: {} → {}", rec.source_name, dest.display());
+    activity::record(
+        "ok",
+        "审核",
+        &format!("审核采纳: {} → {}", rec.source_name, dest.display()),
+    );
     Ok(dest.to_string_lossy().into_owned())
+}
+
+/// 标签覆写规则：None = 沿用台账建议标签；Some(空) = 用户清空；
+/// Some(列表) = 去空白、去重、截断到 8 个（与分类器输出规则一致）。
+fn normalize_tags(override_tags: Option<&Vec<String>>, fallback: &[String]) -> Vec<String> {
+    match override_tags {
+        None => fallback.to_vec(),
+        Some(list) => {
+            let mut out: Vec<String> = Vec::new();
+            for t in list {
+                let t = t.trim();
+                if t.is_empty() || out.iter().any(|e| e == t) {
+                    continue;
+                }
+                out.push(t.to_string());
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+            out
+        }
+    }
 }
 
 /// 留在收件箱：不移动文件，标记为 kept。
@@ -137,7 +170,7 @@ pub fn reject_review(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<()
         return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
     }
     pipeline.store.mark_kept(id)?;
-    log::info!("留在收件箱: {}", rec.source_name);
+    activity::record("info", "审核", &format!("留在收件箱: {}", rec.source_name));
     Ok(())
 }
 
@@ -157,8 +190,18 @@ pub fn undo_archive(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<Str
     let dest = rec.dest_path.as_deref().ok_or("记录缺少归档路径")?;
     let restored = filer::undo_move(Path::new(dest), Path::new(&rec.source_path))?;
     pipeline.store.mark_undone(id)?;
-    log::info!("撤销归档: {} → {}", dest, restored.display());
+    activity::record(
+        "info",
+        "审核",
+        &format!("撤销归档: {} → {}", dest, restored.display()),
+    );
     Ok(restored.to_string_lossy().into_owned())
+}
+
+/// 活动日志（前端轮询）：最新在前。
+#[tauri::command]
+pub fn list_activity(limit: Option<usize>) -> Vec<activity::ActivityEvent> {
+    activity::list(limit.unwrap_or(200))
 }
 
 /// 探测本地模型是否在线（GET /v1/models，短超时）。
@@ -257,7 +300,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{list_folder, read_text_preview};
+    use super::{list_folder, normalize_tags, read_text_preview};
 
     fn dir_str(dir: &TempDir) -> String {
         dir.path().to_string_lossy().into_owned()
@@ -356,5 +399,34 @@ mod tests {
         fs::write(&path, [0xC3, 0xA9, 0xFF, 0x41]).unwrap();
         let out = read_text_preview(path.to_string_lossy().into_owned(), None).unwrap();
         assert!(out.contains('A'));
+    }
+
+    #[test]
+    fn normalize_tags_none_keeps_fallback() {
+        let fallback = vec!["甲".to_string(), "乙".to_string()];
+        assert_eq!(normalize_tags(None, &fallback), fallback);
+    }
+
+    #[test]
+    fn normalize_tags_some_empty_clears() {
+        let fallback = vec!["甲".to_string()];
+        assert!(normalize_tags(Some(&vec![]), &fallback).is_empty());
+    }
+
+    #[test]
+    fn normalize_tags_trims_dedups_and_caps() {
+        let fallback = vec!["旧".to_string()];
+        let input = vec![
+            " 甲 ".to_string(),
+            "甲".to_string(), // 去重
+            String::new(),    // 丢弃空白
+            "乙".to_string(),
+        ];
+        assert_eq!(normalize_tags(Some(&input), &fallback), vec!["甲", "乙"]);
+
+        let many: Vec<String> = (0..12).map(|i| format!("t{i}")).collect();
+        let capped = normalize_tags(Some(&many), &fallback);
+        assert_eq!(capped.len(), 8);
+        assert_eq!(capped[7], "t7");
     }
 }

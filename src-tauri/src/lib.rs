@@ -1,3 +1,4 @@
+mod activity;
 mod classifier;
 mod commands;
 mod config;
@@ -61,11 +62,17 @@ pub fn run() {
                 config::AppConfig::default()
             });
             let handle = watcher::spawn_worker(Arc::clone(&store), cfg.clone());
+            let enabled_inboxes = cfg.inbox_folders.iter().filter(|i| i.enabled).count();
             app.manage(Pipeline {
                 store,
                 tx_cmd: handle.tx_cmd,
                 cfg: std::sync::Mutex::new(cfg),
             });
+            activity::record(
+                "info",
+                "启动",
+                &format!("FileSift 启动：监视 {enabled_inboxes} 个收件箱"),
+            );
             // 工作线程句柄随 setup 结束丢弃（detached，进程退出时回收）。
             Ok(())
         })
@@ -80,7 +87,8 @@ pub fn run() {
             commands::approve_review,
             commands::reject_review,
             commands::undo_archive,
-            commands::check_model
+            commands::check_model,
+            commands::list_activity
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

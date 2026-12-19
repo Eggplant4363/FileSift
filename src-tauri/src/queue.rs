@@ -16,6 +16,7 @@ use crate::filer;
 use crate::rules;
 use crate::store::{ClassifyFields, STATUS_WAITING_MODEL, Store};
 use crate::watcher::Detected;
+use crate::activity;
 
 /// 大小稳定检测的采样间隔与采样次数。
 const STABLE_INTERVAL: Duration = Duration::from_millis(400);
@@ -152,17 +153,21 @@ pub fn process_item(item: &Detected, cfg: &AppConfig, store: &Store) {
                 log::error!("台账更新失败 {name}: {e}");
                 return;
             }
-            log::info!(
-                "已提取: {name} → {}（摘要 {} 字符，读取 {} 字节{}）",
-                result.kind,
-                result.excerpt.as_ref().map(|s| s.chars().count()).unwrap_or(0),
-                result.bytes_read,
-                if result.truncated { "，已截断" } else { "" }
+            activity::record(
+                "info",
+                "管线",
+                &format!(
+                    "已提取: {name} → {}（摘要 {} 字符，读取 {} 字节{}）",
+                    result.kind,
+                    result.excerpt.as_ref().map(|s| s.chars().count()).unwrap_or(0),
+                    result.bytes_read,
+                    if result.truncated { "，已截断" } else { "" }
+                ),
             );
             result.excerpt
         }
         Err(e) => {
-            log::warn!("提取失败 {name}: {e}");
+            activity::record("error", "管线", &format!("提取失败 {name}: {e}"));
             if let Err(e2) = store.mark_error(id, &e) {
                 log::error!("台账更新失败 {name}: {e2}");
             }
@@ -199,7 +204,7 @@ fn classify_and_file(
     // 库根未配置：归档无处可去，直接标记错误（省得白跑模型）。
     if cfg.library_root.trim().is_empty() {
         let msg = "库根目录未配置，无法归档（请到设置页设置）";
-        log::error!("{msg}: {file_name}");
+        activity::record("error", "管线", &format!("{msg}: {file_name}"));
         if let Err(e) = store.mark_error(id, msg) {
             log::error!("台账更新失败 {file_name}: {e}");
         }
@@ -220,7 +225,7 @@ fn classify_and_file(
         match archive(store, cfg, id, source_path, file_name, ext, &fields) {
             Ok(()) => {}
             Err(e) => {
-                log::error!("规则归档失败 {file_name}: {e}");
+                activity::record("error", "管线", &format!("规则归档失败 {file_name}: {e}"));
                 if let Err(e2) = store.mark_error(id, &e) {
                     log::error!("台账更新失败 {file_name}: {e2}");
                 }
@@ -251,7 +256,7 @@ fn classify_and_file(
             if result.confidence >= cfg.model.auto_threshold {
                 // 高置信 → 自动归档。
                 if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
-                    log::error!("自动归档失败 {file_name}: {e}");
+                    activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
                     if let Err(e2) = store.mark_error(id, &e) {
                         log::error!("台账更新失败 {file_name}: {e2}");
                     }
@@ -259,13 +264,16 @@ fn classify_and_file(
             } else {
                 // 低置信 → 审核队列（文件留在收件箱）。
                 match store.mark_review(id, &fields) {
-                    Ok(()) => log::info!(
-                        "低置信（{:.2}）进审核队列: {file_name} → {}",
-                        result.confidence,
-                        result.category
+                    Ok(()) => activity::record(
+                        "warn",
+                        "审核",
+                        &format!(
+                            "低置信（{:.2}）进审核队列: {file_name} → {}",
+                            result.confidence, result.category
+                        ),
                     ),
                     Err(e) => {
-                        log::error!("写入审核队列失败 {file_name}: {e}");
+                        activity::record("error", "审核", &format!("写入审核队列失败 {file_name}: {e}"));
                         if let Err(e2) = store.mark_error(id, &e) {
                             log::error!("台账更新失败 {file_name}: {e2}");
                         }
@@ -276,7 +284,9 @@ fn classify_and_file(
         Err(e) => {
             // 模型不可用或输出不合法 → 等待模型，空闲时重试。
             match store.mark_waiting_model(id, &e) {
-                Ok(()) => log::warn!("分类暂缓（等待模型）: {file_name}: {e}"),
+                Ok(()) => {
+                    activity::record("warn", "管线", &format!("分类暂缓（等待模型）: {file_name}: {e}"));
+                }
                 Err(e2) => log::error!("台账更新失败 {file_name}: {e2}"),
             }
         }
@@ -297,10 +307,14 @@ fn archive(
     let target_name = filer::resolve_target_name(fields.new_name, file_name, ext);
     let dest = filer::archive_file(Path::new(source_path), Path::new(&dest_dir), &target_name)?;
     store.mark_archived(id, fields, &dest.to_string_lossy())?;
-    log::info!(
-        "已归档: {file_name} → {}（{}）",
-        dest.to_string_lossy(),
-        fields.reason
+    activity::record(
+        "ok",
+        "管线",
+        &format!(
+            "已归档: {file_name} → {}（{}）",
+            dest.to_string_lossy(),
+            fields.reason
+        ),
     );
     Ok(())
 }
