@@ -5,6 +5,7 @@ import type {
 	AppConfig,
 	FileEntry,
 	LedgerRecord,
+	LibraryIndexStatus,
 	ModelTestResult,
 	PipelineStatus
 } from "./types";
@@ -84,6 +85,21 @@ export function getOpenVikingApiKey(): Promise<string> {
 /** 测试 OpenViking 服务连通性：健康检查 + 可选密钥校验。 */
 export function testOpenViking(baseUrl: string, apiKey: string): Promise<ModelTestResult> {
 	return invoke<ModelTestResult>("test_openviking", { baseUrl, apiKey });
+}
+
+/** 启动全库索引（把库根下已有文件索引进 OpenViking 作经验来源；后台执行）。 */
+export function libindexStart(): Promise<LibraryIndexStatus> {
+	return invoke<LibraryIndexStatus>("libindex_start");
+}
+
+/** 请求取消全库索引（文件之间检查；重跑断点续传）。 */
+export function libindexCancel(): Promise<LibraryIndexStatus> {
+	return invoke<LibraryIndexStatus>("libindex_cancel");
+}
+
+/** 轮询全库索引状态。 */
+export function libindexStatus(): Promise<LibraryIndexStatus> {
+	return invoke<LibraryIndexStatus>("libindex_status");
 }
 
 /** 活动日志（最新在前）。 */

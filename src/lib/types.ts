@@ -46,6 +46,19 @@ export interface OpenVikingConfig {
 	assist_classification: boolean;
 }
 
+/** 全库索引任务状态（v0.2.2 经验直投）。 */
+export interface LibraryIndexStatus {
+	running: boolean;
+	total: number;
+	indexed: number;
+	skipped: number;
+	failed: number;
+	/** 当前正在处理的文件名。 */
+	current: string;
+	/** 台账累计条数（含历史运行）。 */
+	ledgerTotal: number;
+}
+
 export interface AppConfig {
 	library_root: string;
 	inbox_folders: InboxFolder[];

@@ -4,12 +4,15 @@
 	import {
 		getApiKey,
 		getOpenVikingApiKey,
+		libindexCancel,
+		libindexStart,
+		libindexStatus,
 		saveConfig,
 		testModel,
 		testOpenViking
 	} from "$lib/api";
 	import { open } from "@tauri-apps/plugin-dialog";
-	import type { AppConfig } from "$lib/types";
+	import type { AppConfig, LibraryIndexStatus } from "$lib/types";
 
 	let draft = $state<AppConfig | null>(null);
 	let toast = $state("");
@@ -18,6 +21,9 @@
 	let testResult = $state<{ ok: boolean; text: string } | null>(null);
 	let ovTesting = $state(false);
 	let ovTestResult = $state<{ ok: boolean; text: string } | null>(null);
+	let indexStatus = $state<LibraryIndexStatus | null>(null);
+	let indexError = $state("");
+	let indexTimer: ReturnType<typeof setInterval> | null = null;
 
 	/** AppConfig 是纯 JSON 数据：JSON 克隆避免 structuredClone 对 $state 代理的兼容问题。 */
 	function cloneConfig(cfg: AppConfig): AppConfig {
@@ -35,7 +41,13 @@
 			void getOpenVikingApiKey().then((key) => {
 				if (draft) draft.openviking.api_key = key;
 			});
+			void refreshIndexStatus();
 		}
+	});
+
+	// 组件销毁时清理索引轮询定时器。
+	$effect(() => {
+		return () => stopIndexPolling();
 	});
 
 	async function pickDir(): Promise<string | null> {
@@ -117,6 +129,55 @@
 			testResult = { ok: false, text: e instanceof Error ? e.message : String(e) };
 		}
 		testing = false;
+	}
+
+	/** 索引轮询：每 2 秒拉一次状态，任务结束即停。 */
+	function startIndexPolling() {
+		stopIndexPolling();
+		indexTimer = setInterval(async () => {
+			try {
+				const st = await libindexStatus();
+				indexStatus = st;
+				if (!st.running) stopIndexPolling();
+			} catch {
+				stopIndexPolling();
+			}
+		}, 2000);
+	}
+
+	function stopIndexPolling() {
+		if (indexTimer !== null) {
+			clearInterval(indexTimer);
+			indexTimer = null;
+		}
+	}
+
+	async function refreshIndexStatus() {
+		try {
+			indexStatus = await libindexStatus();
+			if (indexStatus.running) startIndexPolling();
+		} catch {
+			/* 状态接口不可用时静默（不影响设置页其他功能）。 */
+		}
+	}
+
+	async function onStartIndex() {
+		if (indexStatus?.running) return;
+		indexError = "";
+		try {
+			indexStatus = await libindexStart();
+			startIndexPolling();
+		} catch (e) {
+			indexError = e instanceof Error ? e.message : String(e);
+		}
+	}
+
+	async function onCancelIndex() {
+		try {
+			indexStatus = await libindexCancel();
+		} catch (e) {
+			indexError = e instanceof Error ? e.message : String(e);
+		}
 	}
 
 	async function onTestOpenViking() {
@@ -285,10 +346,36 @@
 					<span class="test-result" class:error={!ovTestResult.ok}>{ovTestResult.text}</span>
 				{/if}
 			</div>
+			<div class="row">
+				<button disabled={indexStatus?.running ?? false} onclick={onStartIndex}>
+					{indexStatus?.running ? "索引中…" : "索引库目录"}
+				</button>
+				{#if indexStatus?.running}
+					<button class="ghost danger" onclick={onCancelIndex}>取消</button>
+				{/if}
+				{#if indexError}
+					<span class="test-result error">{indexError}</span>
+				{/if}
+			</div>
+			{#if indexStatus}
+				<p class="hint">
+					{#if indexStatus.running}
+						已处理 {indexStatus.indexed + indexStatus.skipped + indexStatus.failed}/{indexStatus.total} ·
+						索引 {indexStatus.indexed} · 跳过 {indexStatus.skipped} · 失败 {indexStatus.failed}{indexStatus.current
+							? ` · 当前: ${indexStatus.current}`
+							: ""}
+					{:else if indexStatus.ledgerTotal > 0}
+						台账已索引 {indexStatus.ledgerTotal} 个文件。新文件与已索引文件相似时，会直接归档到该文件所在目录（经验直投）。
+					{:else}
+						库尚未索引。索引后，库内已有文件将成为「经验直投」的经验来源（文件直接归档到相似文件所在目录）。
+					{/if}
+				</p>
+			{/if}
 			<p class="hint">
 				用于语义检索辅助分类与库内文件索引。开启「语义检索辅助分类」后，分类前会检索库内相似
-				文件并注入其类目作为参考，归档后的文件会索引进 OpenViking；服务不可用时自动降级
-				（不注入/不索引），绝不阻塞归档。API 密钥只存入 Windows 凭据管理器，绝不写入配置文件。
+				文件：命中高分文件时直接归档到其所在目录（经验直投），否则注入其目录作参考；归档后
+				的文件会索引进 OpenViking。服务不可用时自动降级（不注入/不索引），绝不阻塞归档。
+				API 密钥只存入 Windows 凭据管理器，绝不写入配置文件。
 			</p>
 		</section>
 

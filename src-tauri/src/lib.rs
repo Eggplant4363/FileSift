@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod extractor;
 mod filer;
+mod libindex;
 mod openviking;
 mod queue;
 mod rules;
@@ -21,6 +22,8 @@ pub struct Pipeline {
     pub tx_cmd: Sender<watcher::PipelineCmd>,
     /// 运行配置（保存配置时同步；check_model 等命令读取）。
     pub cfg: std::sync::Mutex<config::AppConfig>,
+    /// 全库索引任务状态（设置页命令与索引线程共享）。
+    pub index: Arc<libindex::Shared>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -72,6 +75,7 @@ pub fn run() {
                 store,
                 tx_cmd: handle.tx_cmd,
                 cfg: std::sync::Mutex::new(cfg),
+                index: Arc::new(libindex::Shared::new()),
             });
             activity::record(
                 "info",
@@ -97,7 +101,10 @@ pub fn run() {
             commands::test_model,
             commands::get_openviking_api_key,
             commands::test_openviking,
-            commands::list_activity
+            commands::list_activity,
+            commands::libindex_start,
+            commands::libindex_cancel,
+            commands::libindex_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

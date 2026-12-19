@@ -270,8 +270,19 @@ fn classify_and_file(
     }
 
     // ② LLM 分类。
-    // OpenViking 语义检索：分类前检索库内相似文件，把其类目注入提示词作参考（失败降级为不注入）。
-    let similar_block = ov_similar_context(cfg, excerpt);
+    // OpenViking 语义检索：分类前检索库内相似文件（失败降级为空，不阻塞）。
+    let similar_hits = ov_similar_hits(cfg, excerpt);
+    // 经验直投（v0.2.2）：最高分命中且得分达标、目录合法 → 其目录即目的目录。
+    let experience_folder = similar_hits
+        .first()
+        .filter(|h| h.score >= EXPERIENCE_MIN_SCORE)
+        .map(|h| h.folder.as_str())
+        .and_then(sanitize_library_folder);
+    let similar_block = if similar_hits.is_empty() {
+        None
+    } else {
+        Some(format_similar_block(&similar_hits, experience_folder.is_some()))
+    };
     let input = ClassifyInput {
         file_name,
         ext,
@@ -280,8 +291,17 @@ fn classify_and_file(
         excerpt,
         categories: &cfg.categories,
     };
-    match classifier::classify(&cfg.model, &input, similar_block.as_deref()) {
-        Ok(result) => {
+    match classifier::classify(
+        &cfg.model,
+        &input,
+        similar_block.as_deref(),
+        experience_folder.as_deref(),
+    ) {
+        Ok(mut result) => {
+            // 经验直投硬覆盖：目录跟随库内经验（模型仍负责重命名/标签/置信度）。
+            if let Some(folder) = experience_folder.as_deref() {
+                result.category = folder.to_string();
+            }
             let fields = ClassifyFields {
                 category: &result.category,
                 tags: &result.tags,
@@ -292,7 +312,9 @@ fn classify_and_file(
             };
             if result.confidence >= cfg.model.auto_threshold {
                 let is_new_category = !config::category_exists(&cfg.categories, &result.category);
-                if is_new_category && !cfg.model.auto_create_categories {
+                // 经验目录来自库内真实文件：不受「自动新建类目」限制，也不写入类目配置。
+                let from_experience = experience_folder.is_some();
+                if is_new_category && !from_experience && !cfg.model.auto_create_categories {
                     // 自动新建类目已关闭：不建类，转审核队列由用户决定（文件留在收件箱）。
                     match store.mark_review(id, &fields) {
                         Ok(()) => activity::record(
@@ -311,8 +333,23 @@ fn classify_and_file(
                         }
                     }
                 } else {
-                    // 高置信 → 自动归档；新类目建议先建类（持久化 + 活动日志）。
-                    ensure_new_category(cfg, config_path, &result.category, "管线");
+                    // 高置信 → 自动归档。
+                    if from_experience {
+                        // 经验目录是库内真实目录：不建类、不写配置，直接归档。
+                        if let Some(score) = similar_hits.first().map(|h| h.score) {
+                            activity::record(
+                                "info",
+                                "管线",
+                                &format!(
+                                    "经验直投: {file_name} → {}（相似得分 {:.2}）",
+                                    result.category, score
+                                ),
+                            );
+                        }
+                    } else if is_new_category {
+                        // 模型建议的新类目：先建类（持久化 + 活动日志）。
+                        ensure_new_category(cfg, config_path, &result.category, "管线");
+                    }
                     match archive(store, cfg, id, source_path, file_name, ext, &fields) {
                         Ok(dest) => ov_index(cfg, file_name, &dest, &result.category, &result.tags),
                         Err(e) => {
@@ -372,38 +409,62 @@ fn ov_client(cfg: &AppConfig) -> Option<openviking::OvClient> {
     }
 }
 
-/// 语义检索注入块：用内容摘要作查询检索库内相似文件。
-/// 开关关/未配置/无摘要/无命中/检索失败都返回 None（降级为不注入）。
-fn ov_similar_context(cfg: &AppConfig, excerpt: Option<&str>) -> Option<String> {
-    let excerpt = excerpt?.trim();
-    if excerpt.is_empty() {
-        return None;
-    }
-    let client = ov_client(cfg)?;
+/// 经验直投得分门槛：最高分命中 ≥ 此值才把其目录作为目的目录（v0.2.2）。
+const EXPERIENCE_MIN_SCORE: f64 = 0.5;
+
+/// 语义检索：用内容摘要作查询检索库内相似文件。
+/// 开关关/未配置/无摘要/检索失败都降级为空列表（不注入、不直投）。
+fn ov_similar_hits(cfg: &AppConfig, excerpt: Option<&str>) -> Vec<openviking::SimilarHit> {
+    let Some(excerpt) = excerpt.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Some(client) = ov_client(cfg) else {
+        return Vec::new();
+    };
     match openviking::search_similar(&client, excerpt, 5) {
-        Ok(hits) if hits.is_empty() => None,
-        Ok(hits) => Some(format_similar_block(&hits)),
+        Ok(hits) => hits,
         Err(e) => {
             activity::record(
                 "warn",
                 "管线",
                 &format!("OpenViking 检索失败（不注入继续分类）: {e}"),
             );
-            None
+            Vec::new()
         }
     }
 }
 
+/// 清洗经验目的目录（外部数据防御）：拒绝空/绝对路径/盘符/`..`/`.`/空段，
+/// 反斜杠归一为 `/`。合法返回 "/" 连接的相对路径。
+fn sanitize_library_folder(folder: &str) -> Option<String> {
+    let normalized = folder.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') {
+        return None;
+    }
+    let mut segs = Vec::new();
+    for seg in normalized.split('/') {
+        let seg = seg.trim();
+        if seg.is_empty() || seg == ".." || seg == "." || seg.contains(':') {
+            return None;
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        return None;
+    }
+    Some(segs.join("/"))
+}
+
 /// 归档文件索引进 OpenViking（best-effort：失败只记日志，不影响归档）。
-fn ov_index(cfg: &AppConfig, file_name: &str, dest: &str, category: &str, tags: &[String]) {
+fn ov_index(cfg: &AppConfig, file_name: &str, dest: &str, folder: &str, tags: &[String]) {
     let Some(client) = ov_client(cfg) else {
         return;
     };
-    match openviking::index_archived_file(&client, dest, category, tags) {
+    match openviking::index_file(&client, dest, folder, tags, "归档") {
         Ok(()) => activity::record(
             "info",
             "管线",
-            &format!("OpenViking 已索引: {file_name} → {category}"),
+            &format!("OpenViking 已索引: {file_name} → {folder}"),
         ),
         Err(e) => activity::record(
             "warn",
@@ -414,14 +475,19 @@ fn ov_index(cfg: &AppConfig, file_name: &str, dest: &str, category: &str, tags: 
 }
 
 /// 相似命中格式化为提示词注入块。
-fn format_similar_block(hits: &[openviking::SimilarHit]) -> String {
+/// `experience_decided` 为真时目录已由经验决定，引导语相应调整。
+fn format_similar_block(hits: &[openviking::SimilarHit], experience_decided: bool) -> String {
     let mut s = String::from(
-        "## 库内相似文件（OpenViking 语义检索）\n以下是库内已归档文件中与当前文件语义最相似的几个（类目 | 得分 | 摘要）：\n",
+        "## 库内相似文件（OpenViking 语义检索）\n以下是库内文件中与当前文件语义最相似的几个（目录 | 得分 | 摘要）：\n",
     );
     for h in hits {
-        s.push_str(&format!("- {} | {:.2} | {}\n", h.category, h.score, h.summary));
+        s.push_str(&format!("- {} | {:.2} | {}\n", h.folder, h.score, h.summary));
     }
-    s.push_str("归类时参考相似文件的类目保持一致；若内容与相似文件明显不符，以内容为准并降低置信度。\n");
+    if experience_decided {
+        s.push_str("本文件的归档目录已由库内经验决定（见「归档目录」说明）；你仍需给出重命名、标签、摘要与置信度。若内容与相似文件明显不符，降低 confidence 以便人工复核。\n");
+    } else {
+        s.push_str("归类时参考相似文件所在目录保持一致；若内容与相似文件明显不符，以内容为准并降低置信度。\n");
+    }
     s
 }
 
@@ -875,11 +941,12 @@ mod tests {
         assert!(file.exists());
     }
 
-    /// mock OpenViking 服务器：/mcp 响应 find（find_ok 控制成败）与 add_resource，
-    /// /api/v1/resources/* 接受上传。expected_calls = 接受的连接数。
+    /// mock OpenViking 服务器：/mcp 响应 find（find_ok 控制成败、find_score 控制得分）
+    /// 与 add_resource，/api/v1/resources/* 接受上传。expected_calls = 接受的连接数。
     /// 返回 (base_url, handle → (mcp_calls, uploads))。
     fn mock_ov_server(
         find_ok: bool,
+        find_score: f64,
         expected_calls: usize,
     ) -> (String, std::thread::JoinHandle<(usize, usize)>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -910,9 +977,9 @@ mod tests {
                             serde_json::json!([
                                 {
                                     "uri": "viking://~/resources/filesift/20-知识/技术文章/旧文章.txt",
-                                    "tags": ["filesift=1", "category=20-知识/技术文章"],
+                                    "tags": ["filesift=1", "folder=20-知识/技术文章"],
                                     "summary": "一篇旧技术文章",
-                                    "score": 0.87
+                                    "score": find_score
                                 }
                             ])
                             .to_string(),
@@ -964,7 +1031,7 @@ mod tests {
             r#"{"category": "20-知识/技术文章", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
         ));
         // OpenViking mock：find 命中 + add_resource 上传指令 + 接受上传（3 连接）。
-        let (ov_base, ov_h) = mock_ov_server(true, 3);
+        let (ov_base, ov_h) = mock_ov_server(true, 0.87, 3);
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = model_endpoint;
@@ -1017,7 +1084,7 @@ mod tests {
             r#"{"category": "20-知识/技术文章", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
         ));
         // find 失败（isError）→ 降级不注入；索引照常（3 连接）。
-        let (ov_base, ov_h) = mock_ov_server(false, 3);
+        let (ov_base, ov_h) = mock_ov_server(false, 0.87, 3);
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = model_endpoint;
@@ -1066,17 +1133,151 @@ mod tests {
         cfg.openviking.assist_classification = true;
         cfg.openviking.base_url = "  ".to_string();
         assert!(ov_client(&cfg).is_none());
-        // 无摘要 → 无注入块。
-        assert!(ov_similar_context(&cfg, None).is_none());
-        assert!(ov_similar_context(&cfg, Some("   ")).is_none());
-        // 格式化：类目 | 得分 | 摘要。
+        // 无摘要 → 空命中列表。
+        assert!(ov_similar_hits(&cfg, None).is_empty());
+        assert!(ov_similar_hits(&cfg, Some("   ")).is_empty());
+        // 格式化：目录 | 得分 | 摘要（经验已决定 / 未决定两种引导语）。
         let hits = vec![openviking::SimilarHit {
-            category: "20-知识/技术文章".to_string(),
+            folder: "20-知识/技术文章".to_string(),
             summary: "综述".to_string(),
             score: 0.876,
         }];
-        let block = format_similar_block(&hits);
+        let block = format_similar_block(&hits, false);
         assert!(block.contains("库内相似文件"));
         assert!(block.contains("- 20-知识/技术文章 | 0.88 | 综述"));
+        assert!(block.contains("归类时参考相似文件所在目录"));
+        let block2 = format_similar_block(&hits, true);
+        assert!(block2.contains("归档目录已由库内经验决定"));
+    }
+
+    #[test]
+    fn experience_direct_filing_overrides_model_category() {
+        // find 命中（folder= 目录 + 得分 0.87 ≥ 门槛）→ 经验直投：
+        // 归档到经验目录，覆盖模型选择的类目；提示词含归档目录指令。
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        // 模型故意输出另一个类目 —— 应被经验目录覆盖。
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "10-项目/别的类目", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let (ov_base, ov_h) = mock_ov_server(true, 0.87, 3);
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        let model_request = model_h.join().unwrap();
+        let (mcp_calls, uploads) = ov_h.join().unwrap();
+        // 提示词：归档目录指令 + 经验目录。
+        assert!(
+            model_request.contains("归档目录（库内经验决定）"),
+            "缺少经验直投指令: {model_request}"
+        );
+        assert!(model_request.contains("20-知识/技术文章"));
+        // 归档到经验目录（而非模型类目）；索引照常。
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "20-知识/技术文章");
+        let dest = Path::new(rec.dest_path.as_deref().unwrap());
+        assert_eq!(
+            dest.parent().unwrap(),
+            Path::new(&lib.path()).join("20-知识").join("技术文章")
+        );
+        assert_eq!(mcp_calls, 2);
+        assert_eq!(uploads, 1);
+        // 模型的类目未被创建（覆盖生效；经验直投不受自动新建类目配置影响）。
+        assert!(!crate::config::category_exists(&cfg.categories, "10-项目/别的类目"));
+    }
+
+    #[test]
+    fn experience_low_score_falls_back_to_model_category() {
+        // 命中得分 0.3 < 门槛 0.5 → 不直投：模型类目生效，提示词无归档目录指令。
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "10-项目", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let (ov_base, ov_h) = mock_ov_server(true, 0.3, 3);
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        let model_request = model_h.join().unwrap();
+        ov_h.join().unwrap();
+        // 相似文件块仍注入（作参考），但无归档目录指令。
+        assert!(model_request.contains("库内相似文件"));
+        assert!(!model_request.contains("归档目录（库内经验决定）"));
+        // 模型类目生效。
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "10-项目");
+        let dest = Path::new(rec.dest_path.as_deref().unwrap());
+        assert_eq!(dest.parent().unwrap(), Path::new(&lib.path()).join("10-项目"));
+    }
+
+    #[test]
+    fn sanitize_library_folder_rejects_unsafe_paths() {
+        assert_eq!(
+            sanitize_library_folder("20-知识/技术文章"),
+            Some("20-知识/技术文章".to_string())
+        );
+        assert_eq!(sanitize_library_folder("  a\\b  "), Some("a/b".to_string()));
+        assert_eq!(sanitize_library_folder(""), None);
+        assert_eq!(sanitize_library_folder("   "), None);
+        assert_eq!(sanitize_library_folder("/abs/path"), None);
+        assert_eq!(sanitize_library_folder("C:/windows"), None);
+        assert_eq!(sanitize_library_folder("../escape"), None);
+        assert_eq!(sanitize_library_folder("a/./b"), None);
+        assert_eq!(sanitize_library_folder("a//b"), None);
+        assert_eq!(sanitize_library_folder("a/.."), None);
     }
 }

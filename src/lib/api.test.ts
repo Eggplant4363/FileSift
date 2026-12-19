@@ -12,6 +12,9 @@ import {
 	getRecentRecords,
 	getApiKey,
 	getOpenVikingApiKey,
+	libindexCancel,
+	libindexStart,
+	libindexStatus,
 	listFolder,
 	listReviewQueue,
 	listActivity,
@@ -200,5 +203,50 @@ describe("api 命令封装", () => {
 			baseUrl: "http://ov:1933",
 			apiKey: "ov-key-456"
 		});
+	});
+
+	it("libindexStart 调用 libindex_start", async () => {
+		const st = {
+			running: true,
+			total: 0,
+			indexed: 0,
+			skipped: 0,
+			failed: 0,
+			current: "",
+			ledgerTotal: 0
+		};
+		invokeSpy.mockResolvedValue(st);
+		const result = await libindexStart();
+		expect(invokeSpy).toHaveBeenCalledWith("libindex_start");
+		expect(result).toBe(st);
+	});
+
+	it("libindexCancel 调用 libindex_cancel", async () => {
+		invokeSpy.mockResolvedValue({
+			running: false,
+			total: 0,
+			indexed: 0,
+			skipped: 0,
+			failed: 0,
+			current: "",
+			ledgerTotal: 0
+		});
+		await libindexCancel();
+		expect(invokeSpy).toHaveBeenCalledWith("libindex_cancel");
+	});
+
+	it("libindexStatus 调用 libindex_status", async () => {
+		invokeSpy.mockResolvedValue({
+			running: false,
+			total: 0,
+			indexed: 0,
+			skipped: 0,
+			failed: 0,
+			current: "",
+			ledgerTotal: 3
+		});
+		const result = await libindexStatus();
+		expect(invokeSpy).toHaveBeenCalledWith("libindex_status");
+		expect(result.ledgerTotal).toBe(3);
 	});
 });

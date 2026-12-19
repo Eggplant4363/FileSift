@@ -5,7 +5,7 @@
 //!   服务端不要求会话头，每次调用独立 POST 即可。
 //! - 鉴权：`Authorization: Bearer <api_key>`；上传 URL 自带 token 无需鉴权。
 //! - 语义检索用 `find` 工具（context_type=resource + tags 过滤 FileSift 索引）；
-//!   归档索引用 `add_resource`（本地路径 → 返回上传指令 → multipart 上传）。
+//!   文件索引用 `add_resource`（归档/库索引 → 返回上传指令 → multipart 上传）。
 //!
 //! 管线集成原则：检索/索引全部 best-effort——OpenViking 故障时降级为
 //! 无注入分类/不索引，绝不阻塞归档。
@@ -21,7 +21,9 @@ use crate::classifier::TestResult;
 pub const FILESIFT_PARENT: &str = "viking://~/resources/filesift";
 /// 索引标签：find 过滤用（只搜 FileSift 索引的文件）。
 pub const FILESIFT_TAG: &str = "filesift=1";
-/// 类目标签前缀：检索结果据此还原文件所在类目。
+/// 目录标签前缀（v0.2.2）：文件所在库目录（经验直投 + 检索还原）。
+pub const FOLDER_TAG_PREFIX: &str = "folder=";
+/// 旧类目标签前缀（兼容解析旧索引；folder= 优先）。
 pub const CATEGORY_TAG_PREFIX: &str = "category=";
 /// 索引文件大小上限（超过则跳过，只记日志）。
 pub const MAX_INDEX_BYTES: u64 = 20 * 1024 * 1024;
@@ -33,7 +35,7 @@ const QUERY_MAX_CHARS: usize = 600;
 // ---------------------------------------------------------------------------
 
 /// MCP initialize 握手请求体（仅用于鉴权校验，不关心响应内容）。
-const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.0"}}}"#;
+const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.2"}}}"#;
 
 /// /health 响应中的服务信息（宽容解析：字段缺失或非 JSON 不影响测试）。
 struct ServerInfo {
@@ -233,10 +235,11 @@ impl OvClient {
 // 语义检索（分类前注入相似文件类目）
 // ---------------------------------------------------------------------------
 
-/// 相似文件命中（类目与摘要从 find 结果提取）。
+/// 相似文件命中（目录与摘要从 find 结果提取）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimilarHit {
-    pub category: String,
+    /// 文件所在库目录（"/" 连接相对路径，空 = 未知）。
+    pub folder: String,
     pub summary: String,
     pub score: f64,
 }
@@ -295,9 +298,9 @@ fn hits_from_value(v: &Value) -> Option<Vec<SimilarHit>> {
         })?;
     let mut hits = Vec::new();
     for item in arr {
-        let category = extract_category(&item);
-        if category.is_empty() {
-            continue; // 无类目的条目无法参考，跳过。
+        let folder = extract_folder(&item);
+        if folder.is_empty() {
+            continue; // 无目录的条目无法参考，跳过。
         }
         let summary = item
             .get("summary")
@@ -309,7 +312,7 @@ fn hits_from_value(v: &Value) -> Option<Vec<SimilarHit>> {
             .collect();
         let score = item.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
         hits.push(SimilarHit {
-            category,
+            folder,
             summary,
             score,
         });
@@ -317,13 +320,15 @@ fn hits_from_value(v: &Value) -> Option<Vec<SimilarHit>> {
     Some(hits)
 }
 
-/// 条目的类目：优先 category= 标签，其次 URI 路径（filesift 目录下的类目段）。
-fn extract_category(item: &Value) -> String {
+/// 条目的目录：folder= 标签优先，其次旧 category= 标签（旧索引），再 URI 路径兜底。
+fn extract_folder(item: &Value) -> String {
     if let Some(tags) = item.get("tags").and_then(|t| t.as_array()) {
-        for tag in tags.iter().filter_map(|t| t.as_str()) {
-            if let Some(cat) = tag.strip_prefix(CATEGORY_TAG_PREFIX) {
-                if !cat.is_empty() {
-                    return cat.to_string();
+        for prefix in [FOLDER_TAG_PREFIX, CATEGORY_TAG_PREFIX] {
+            for tag in tags.iter().filter_map(|t| t.as_str()) {
+                if let Some(folder) = tag.strip_prefix(prefix) {
+                    if !folder.is_empty() {
+                        return folder.to_string();
+                    }
                 }
             }
         }
@@ -340,19 +345,24 @@ fn extract_category(item: &Value) -> String {
     String::new()
 }
 
-/// 格式化文本兜底：提取同一行内的 category= 与 score=。
+/// 格式化文本兜底：提取同一行内的 folder=（或旧 category=）与 score=。
 fn parse_find_lines(text: &str) -> Vec<SimilarHit> {
     let mut hits = Vec::new();
     for line in text.lines() {
-        let Some(cat_idx) = line.find(CATEGORY_TAG_PREFIX) else {
+        // folder= 优先，旧 category= 兼容：取行内先出现者。
+        let Some((idx, prefix_len)) = [FOLDER_TAG_PREFIX, CATEGORY_TAG_PREFIX]
+            .iter()
+            .filter_map(|p| line.find(*p).map(|i| (i, p.len())))
+            .min_by_key(|&(i, _)| i)
+        else {
             continue;
         };
-        let rest = &line[cat_idx + CATEGORY_TAG_PREFIX.len()..];
-        let cat: String = rest
+        let rest = &line[idx + prefix_len..];
+        let folder: String = rest
             .chars()
             .take_while(|c| !c.is_whitespace() && *c != '|' && *c != ',')
             .collect();
-        if cat.is_empty() {
+        if folder.is_empty() {
             continue;
         }
         let score = line
@@ -360,7 +370,7 @@ fn parse_find_lines(text: &str) -> Vec<SimilarHit> {
             .find_map(|w| w.strip_prefix("score=").and_then(|s| s.parse::<f64>().ok()))
             .unwrap_or(0.0);
         hits.push(SimilarHit {
-            category: cat,
+            folder,
             summary: String::new(),
             score,
         });
@@ -385,15 +395,16 @@ fn extract_upload_url(text: &str) -> Option<String> {
     }
 }
 
-/// 把归档后的文件索引进 OpenViking：add_resource 取上传指令 → multipart 上传。
+/// 把文件索引进 OpenViking：add_resource 取上传指令 → multipart 上传。
 ///
-/// best-effort：调用方失败只记日志，不阻塞归档。类目以 category= 标签写入，
-/// 检索时据此还原相似文件的类目。
-pub fn index_archived_file(
+/// best-effort：调用方失败只记日志，不阻塞主流程。目录以 folder= 标签写入（v0.2.2），
+/// 分类时经验直投与相似文件目录还原据此。`label` 为描述中的来源标识（归档/库索引）。
+pub fn index_file(
     client: &OvClient,
     local_path: &str,
-    category: &str,
+    folder: &str,
     extra_tags: &[String],
+    label: &str,
 ) -> Result<(), String> {
     let path = std::path::Path::new(local_path);
     let meta = std::fs::metadata(path).map_err(|e| format!("读取文件信息失败: {e}"))?;
@@ -408,19 +419,24 @@ pub fn index_archived_file(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| local_path.to_string());
 
-    let mut tags = vec![
-        FILESIFT_TAG.to_string(),
-        format!("{CATEGORY_TAG_PREFIX}{category}"),
-    ];
+    let mut tags = vec![FILESIFT_TAG.to_string()];
+    if !folder.is_empty() {
+        tags.push(format!("{FOLDER_TAG_PREFIX}{folder}"));
+    }
     tags.extend(extra_tags.iter().cloned());
     tags.sort();
     tags.dedup();
 
+    let description = if folder.is_empty() {
+        format!("FileSift {label}: {file_name}")
+    } else {
+        format!("FileSift {label}: {file_name} → {folder}")
+    };
     let args = json!({
         "path": local_path,
         "parent": FILESIFT_PARENT,
         "tags": tags,
-        "description": format!("FileSift 归档: {file_name} → {category}"),
+        "description": description,
     });
     let text = client.tool_call("add_resource", args)?;
     let url = extract_upload_url(&text)
@@ -486,11 +502,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_find_text_json_array() {
+    fn parse_find_text_json_array_legacy_category_tag() {
+        // 旧索引（category= 标签）仍可解析。
         let text = r#"[{"uri": "viking://~/resources/filesift/a.txt", "tags": ["filesift=1", "category=20-知识/技术文章"], "summary": "综述", "score": 0.87}]"#;
         let hits = parse_find_text(text);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].category, "20-知识/技术文章");
+        assert_eq!(hits[0].folder, "20-知识/技术文章");
         assert_eq!(hits[0].summary, "综述");
         assert!((hits[0].score - 0.87).abs() < 1e-9);
     }
@@ -502,16 +519,24 @@ mod tests {
         let text = json!({"result": inner}).to_string();
         let hits = parse_find_text(&text);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].category, "30-资料/安装包");
+        assert_eq!(hits[0].folder, "30-资料/安装包");
     }
 
     #[test]
-    fn parse_find_text_uri_fallback_category() {
-        // 无 category 标签 → 从 URI 路径还原类目。
+    fn parse_find_text_folder_tag_preferred() {
+        // folder= 优先于旧 category=。
+        let text = r#"[{"tags": ["filesift=1", "category=旧/类目", "folder=新/目录"], "score": 0.7}]"#;
+        let hits = parse_find_text(text);
+        assert_eq!(hits[0].folder, "新/目录");
+    }
+
+    #[test]
+    fn parse_find_text_uri_fallback_folder() {
+        // 无目录标签 → 从 URI 路径还原目录。
         let text = r#"[{"uri": "viking://~/resources/filesift/10-项目/FileSift/notes.md", "score": 0.5}]"#;
         let hits = parse_find_text(text);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].category, "10-项目/FileSift");
+        assert_eq!(hits[0].folder, "10-项目/FileSift");
     }
 
     #[test]
@@ -519,15 +544,23 @@ mod tests {
         let text = "- uri: viking://...\n  tags: filesift=1 category=20-知识/教程指南 score=0.42\n";
         let hits = parse_find_text(text);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].category, "20-知识/教程指南");
+        assert_eq!(hits[0].folder, "20-知识/教程指南");
         assert!((hits[0].score - 0.42).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_find_lines_folder_prefix() {
+        let text = "  tags: filesift=1 folder=20-知识/教程指南 score=0.42\n";
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].folder, "20-知识/教程指南");
     }
 
     #[test]
     fn parse_find_text_garbage_is_empty() {
         assert!(parse_find_text("").is_empty());
         assert!(parse_find_text("no hits here").is_empty());
-        // 无类目条目被跳过。
+        // 无目录条目被跳过。
         assert!(parse_find_text(r#"[{"score": 0.9}]"#).is_empty());
     }
 

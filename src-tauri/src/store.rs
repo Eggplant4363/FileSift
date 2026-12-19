@@ -191,7 +191,14 @@ impl Store {
                 archived_ms INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_files_status ON files(status);
-            CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_path);",
+            CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_path);
+            CREATE TABLE IF NOT EXISTS ov_library_index (
+                path       TEXT PRIMARY KEY,
+                mtime      INTEGER NOT NULL,
+                size       INTEGER NOT NULL,
+                folder     TEXT NOT NULL,
+                indexed_ms INTEGER NOT NULL
+            );",
         )
         .map_err(|e| format!("台账表结构初始化失败: {e}"))?;
         self.ensure_columns(&conn)
@@ -228,6 +235,47 @@ impl Store {
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.conn.lock().map_err(|e| format!("台账锁竞争: {e}"))
+    }
+
+    // ---- 全库索引台账（v0.2.2 经验直投：增量跳过未变化文件）----
+
+    /// 查全库索引记录：返回 (mtime, size, 目录)。
+    pub fn libindex_lookup(&self, path: &str) -> Result<Option<(i64, i64, String)>, String> {
+        let conn = self.lock()?;
+        let row: Option<(i64, i64, String)> = conn
+            .query_row(
+                "SELECT mtime, size, folder FROM ov_library_index WHERE path = ?1",
+                params![path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        Ok(row)
+    }
+
+    /// 写入/更新全库索引记录。
+    pub fn libindex_upsert(
+        &self,
+        path: &str,
+        mtime: i64,
+        size: i64,
+        folder: &str,
+    ) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO ov_library_index (path, mtime, size, folder, indexed_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, folder = ?4, indexed_ms = ?5",
+            params![path, mtime, size, folder, now_ms()],
+        )
+        .map_err(|e| format!("全库索引台账写入失败: {e}"))?;
+        Ok(())
+    }
+
+    /// 全库索引台账累计条数。
+    pub fn libindex_count(&self) -> Result<i64, String> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT COUNT(*) FROM ov_library_index", [], |r| r.get(0))
+            .map_err(|e| format!("全库索引台账查询失败: {e}"))
     }
 
     /// 插入一条新记录并返回 id；同路径已有记录时不插入、返回 None（事件去重）。

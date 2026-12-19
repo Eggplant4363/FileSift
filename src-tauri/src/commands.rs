@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
@@ -11,6 +12,7 @@ use crate::activity;
 use crate::classifier;
 use crate::config::{self, AppConfig};
 use crate::filer;
+use crate::libindex;
 use crate::queue;
 use crate::store::{ClassifyFields, LedgerRecord, STATUS_ARCHIVED, STATUS_REVIEW};
 use crate::watcher::PipelineCmd;
@@ -283,6 +285,46 @@ pub fn test_openviking(
         return Err("服务地址不能为空".to_string());
     }
     crate::openviking::test_openviking(&base_url, &api_key)
+}
+
+// ---- 全库索引（v0.2.2 经验直投：把库内已有文件索引进 OpenViking 作经验来源）----
+
+/// 启动全库索引（后台线程执行；前端轮 [`libindex_status`] 看进度）。
+#[tauri::command]
+pub fn libindex_start(
+    pipeline: tauri::State<'_, Pipeline>,
+) -> Result<libindex::IndexStatus, String> {
+    let cfg = pipeline
+        .cfg
+        .lock()
+        .map_err(|_| "配置锁竞争，请稍后重试".to_string())?;
+    if cfg.library_root.trim().is_empty() {
+        return Err("库根目录未配置，无法索引（请到设置页设置）".to_string());
+    }
+    if cfg.openviking.base_url.trim().is_empty() {
+        return Err("OpenViking 服务地址未配置，无法索引".to_string());
+    }
+    libindex::start(
+        Arc::clone(&pipeline.store),
+        cfg.library_root.clone(),
+        cfg.openviking.clone(),
+        Arc::clone(&pipeline.index),
+    );
+    drop(cfg);
+    Ok(libindex::status(&pipeline.index))
+}
+
+/// 请求取消全库索引（文件之间检查；已索引文件不受影响，重跑断点续传）。
+#[tauri::command]
+pub fn libindex_cancel(pipeline: tauri::State<'_, Pipeline>) -> libindex::IndexStatus {
+    libindex::cancel(&pipeline.index);
+    libindex::status(&pipeline.index)
+}
+
+/// 轮询全库索引状态。
+#[tauri::command]
+pub fn libindex_status(pipeline: tauri::State<'_, Pipeline>) -> libindex::IndexStatus {
+    libindex::status(&pipeline.index)
 }
 
 #[derive(Debug, Serialize)]
