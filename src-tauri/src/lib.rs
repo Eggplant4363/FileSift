@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod extractor;
 mod filer;
+mod openviking;
 mod queue;
 mod rules;
 mod store;
@@ -94,6 +95,8 @@ pub fn run() {
             commands::check_model,
             commands::get_api_key,
             commands::test_model,
+            commands::get_openviking_api_key,
+            commands::test_openviking,
             commands::list_activity
         ])
         .run(tauri::generate_context!())

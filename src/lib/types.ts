@@ -38,6 +38,8 @@ export interface ModelTestResult {
 
 export interface OpenVikingConfig {
 	base_url: string;
+	/** API 密钥（存 Windows 凭据管理器；get_config 不回传，由 get_openviking_api_key 单独读取）。 */
+	api_key?: string;
 }
 
 export interface AppConfig {

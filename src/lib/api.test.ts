@@ -11,6 +11,7 @@ import {
 	getPipelineStatus,
 	getRecentRecords,
 	getApiKey,
+	getOpenVikingApiKey,
 	listFolder,
 	listReviewQueue,
 	listActivity,
@@ -18,6 +19,7 @@ import {
 	rejectReview,
 	saveConfig,
 	testModel,
+	testOpenViking,
 	undoArchive
 } from "./api";
 import type { AppConfig } from "./types";
@@ -175,6 +177,26 @@ describe("api 命令封装", () => {
 			endpoint: "http://x",
 			model: "m",
 			apiKey: "k"
+		});
+	});
+
+	it("getOpenVikingApiKey 调用 get_openviking_api_key", async () => {
+		invokeSpy.mockResolvedValue("ov-key-456");
+		const key = await getOpenVikingApiKey();
+		expect(key).toBe("ov-key-456");
+		expect(invokeSpy).toHaveBeenCalledWith("get_openviking_api_key");
+	});
+
+	it("testOpenViking 透传地址与密钥", async () => {
+		invokeSpy.mockResolvedValue({
+			latency_ms: 45,
+			preview: "服务在线，API 密钥有效"
+		});
+		const r = await testOpenViking("http://ov:1933", "ov-key-456");
+		expect(r.preview).toBe("服务在线，API 密钥有效");
+		expect(invokeSpy).toHaveBeenCalledWith("test_openviking", {
+			baseUrl: "http://ov:1933",
+			apiKey: "ov-key-456"
 		});
 	});
 });

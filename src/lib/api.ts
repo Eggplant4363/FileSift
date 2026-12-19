@@ -76,6 +76,16 @@ export function testModel(
 	return invoke<ModelTestResult>("test_model", { endpoint, model, apiKey });
 }
 
+/** 读取 OpenViking API 密钥（Windows 凭据管理器；配置文件不含密钥）。 */
+export function getOpenVikingApiKey(): Promise<string> {
+	return invoke<string>("get_openviking_api_key");
+}
+
+/** 测试 OpenViking 服务连通性：健康检查 + 可选密钥校验。 */
+export function testOpenViking(baseUrl: string, apiKey: string): Promise<ModelTestResult> {
+	return invoke<ModelTestResult>("test_openviking", { baseUrl, apiKey });
+}
+
 /** 活动日志（最新在前）。 */
 export function listActivity(limit = 200): Promise<ActivityEvent[]> {
 	return invoke<ActivityEvent[]>("list_activity", { limit });

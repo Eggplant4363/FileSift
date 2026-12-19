@@ -1,7 +1,13 @@
 <script lang="ts">
 	import CategoryEditor from "./CategoryEditor.svelte";
 	import { app, loadStatus, setConfig } from "$lib/app-state.svelte";
-	import { getApiKey, saveConfig, testModel } from "$lib/api";
+	import {
+		getApiKey,
+		getOpenVikingApiKey,
+		saveConfig,
+		testModel,
+		testOpenViking
+	} from "$lib/api";
 	import { open } from "@tauri-apps/plugin-dialog";
 	import type { AppConfig } from "$lib/types";
 
@@ -10,6 +16,8 @@
 	let toastError = $state(false);
 	let testing = $state(false);
 	let testResult = $state<{ ok: boolean; text: string } | null>(null);
+	let ovTesting = $state(false);
+	let ovTestResult = $state<{ ok: boolean; text: string } | null>(null);
 
 	/** AppConfig 是纯 JSON 数据：JSON 克隆避免 structuredClone 对 $state 代理的兼容问题。 */
 	function cloneConfig(cfg: AppConfig): AppConfig {
@@ -23,6 +31,9 @@
 			// API 密钥不随 get_config 返回（配置文件从不存密钥），单独从凭据管理器读取。
 			void getApiKey().then((key) => {
 				if (draft) draft.model.api_key = key;
+			});
+			void getOpenVikingApiKey().then((key) => {
+				if (draft) draft.openviking.api_key = key;
 			});
 		}
 	});
@@ -106,6 +117,25 @@
 			testResult = { ok: false, text: e instanceof Error ? e.message : String(e) };
 		}
 		testing = false;
+	}
+
+	async function onTestOpenViking() {
+		if (!draft || ovTesting) return;
+		ovTesting = true;
+		ovTestResult = null;
+		try {
+			const r = await testOpenViking(
+				draft.openviking.base_url,
+				draft.openviking.api_key ?? ""
+			);
+			ovTestResult = {
+				ok: true,
+				text: `连接成功 · 延迟 ${r.latency_ms} ms · ${r.preview}`
+			};
+		} catch (e) {
+			ovTestResult = { ok: false, text: e instanceof Error ? e.message : String(e) };
+		}
+		ovTesting = false;
 	}
 
 	function showToast(msg: string, err = false) {
@@ -220,7 +250,29 @@
 				<label class="label" for="ov-base-url">服务地址</label>
 				<input id="ov-base-url" type="text" class="grow" bind:value={draft.openviking.base_url} />
 			</div>
-			<p class="hint">用于语义检索辅助分类与库内文件索引（v0.2 接入）。</p>
+			<div class="row">
+				<label class="label" for="ov-api-key">API 密钥</label>
+				<input
+					id="ov-api-key"
+					type="password"
+					class="grow"
+					bind:value={draft.openviking.api_key}
+					placeholder="留空则不鉴权"
+					autocomplete="off"
+				/>
+			</div>
+			<div class="row">
+				<button disabled={ovTesting} onclick={onTestOpenViking}>
+					{ovTesting ? "测试中…" : "测试连接"}
+				</button>
+				{#if ovTestResult}
+					<span class="test-result" class:error={!ovTestResult.ok}>{ovTestResult.text}</span>
+				{/if}
+			</div>
+			<p class="hint">
+				用于语义检索辅助分类与库内文件索引（v0.2 接入）。API 密钥只存入 Windows 凭据管理器，
+				绝不写入配置文件。
+			</p>
 		</section>
 
 		<div class="save-bar">

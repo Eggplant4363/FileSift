@@ -267,6 +267,24 @@ pub fn test_model(
     classifier::test_model(&endpoint, &model, &api_key)
 }
 
+/// 读取 OpenViking API 密钥（Windows 凭据管理器）；配置文件从不包含密钥。
+#[tauri::command]
+pub fn get_openviking_api_key() -> String {
+    config::load_ov_api_key()
+}
+
+/// 测试 OpenViking 服务连通性（设置页「测试连接」：健康检查 + 可选密钥校验）。
+#[tauri::command]
+pub fn test_openviking(
+    base_url: String,
+    api_key: String,
+) -> Result<classifier::TestResult, String> {
+    if base_url.trim().is_empty() {
+        return Err("服务地址不能为空".to_string());
+    }
+    crate::openviking::test_openviking(&base_url, &api_key)
+}
+
 #[derive(Debug, Serialize)]
 pub struct FileEntry {
     pub name: String,

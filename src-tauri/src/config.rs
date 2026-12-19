@@ -130,12 +130,16 @@ impl Default for ModelConfig {
 pub struct OpenVikingConfig {
     #[serde(default = "default_ov_url")]
     pub base_url: String,
+    /// API 密钥（只存 Windows 凭据管理器，config.json 永不落盘）。
+    #[serde(default, skip_serializing)]
+    pub api_key: String,
 }
 
 impl Default for OpenVikingConfig {
     fn default() -> Self {
         Self {
             base_url: default_ov_url(),
+            api_key: String::new(),
         }
     }
 }
@@ -347,52 +351,77 @@ pub fn load(app: &tauri::AppHandle) -> Result<AppConfig, String> {
     let mut cfg = load_from(&config_file_path(app)?)?;
     // API 密钥只存 Windows 凭据管理器（配置文件从不落盘明文密钥）。
     cfg.model.api_key = load_api_key();
+    cfg.openviking.api_key = load_ov_api_key();
     Ok(cfg)
 }
 
 /// 保存应用配置。
 pub fn save(app: &tauri::AppHandle, cfg: &AppConfig) -> Result<(), String> {
     save_cfg(&config_file_path(app)?, cfg)?;
-    store_api_key(&cfg.model.api_key)
+    store_api_key(&cfg.model.api_key)?;
+    store_ov_api_key(&cfg.openviking.api_key)
 }
 
 // ---- API 密钥持久化（Windows 凭据管理器）----
 
 const KEYRING_SERVICE: &str = "FileSift";
-const KEYRING_USER: &str = "model_api_key";
+/// 凭据管理器用户名：模型 API 密钥。
+const MODEL_KEY_USER: &str = "model_api_key";
+/// 凭据管理器用户名：OpenViking API 密钥。
+const OV_KEY_USER: &str = "openviking_api_key";
 
-/// 从凭据管理器读取 API 密钥；不存在或不可用时返回空串（不阻塞启动）。
-pub fn load_api_key() -> String {
-    match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+/// 读取凭据条目；不存在或不可用时返回空串（不阻塞启动）。
+fn load_credential(user: &str) -> String {
+    match keyring::Entry::new(KEYRING_SERVICE, user) {
         Ok(entry) => match entry.get_password() {
             Ok(key) => key,
             Err(keyring::Error::NoEntry) => String::new(),
             Err(e) => {
-                log::warn!("读取凭据管理器失败: {e}");
+                log::warn!("读取凭据管理器失败 ({user}): {e}");
                 String::new()
             }
         },
         Err(e) => {
-            log::warn!("创建凭据管理器条目失败: {e}");
+            log::warn!("创建凭据管理器条目失败 ({user}): {e}");
             String::new()
         }
     }
 }
 
-/// 写入或删除 API 密钥（空 = 删除）。config.json 永不包含密钥。
-pub fn store_api_key(key: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+/// 写入或删除凭据条目（空 = 删除）。
+fn store_credential(user: &str, key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, user)
         .map_err(|e| format!("凭据管理器不可用: {e}"))?;
     if key.trim().is_empty() {
         match entry.delete_password() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("删除 API 密钥失败: {e}")),
+            Err(e) => Err(format!("删除凭据失败 ({user}): {e}")),
         }
     } else {
         entry
             .set_password(key.trim())
-            .map_err(|e| format!("写入 API 密钥失败: {e}"))
+            .map_err(|e| format!("写入凭据失败 ({user}): {e}"))
     }
+}
+
+/// 模型 API 密钥。
+pub fn load_api_key() -> String {
+    load_credential(MODEL_KEY_USER)
+}
+
+/// 写入或删除模型 API 密钥。
+pub fn store_api_key(key: &str) -> Result<(), String> {
+    store_credential(MODEL_KEY_USER, key)
+}
+
+/// OpenViking API 密钥。
+pub fn load_ov_api_key() -> String {
+    load_credential(OV_KEY_USER)
+}
+
+/// 写入或删除 OpenViking API 密钥。
+pub fn store_ov_api_key(key: &str) -> Result<(), String> {
+    store_credential(OV_KEY_USER, key)
 }
 
 fn write_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
@@ -535,20 +564,23 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.library_root = r"D:\库".to_string();
         cfg.model.api_key = "sk-secret-123".to_string();
+        cfg.openviking.api_key = "ov-secret-456".to_string();
 
         save_cfg(&path, &cfg).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("api_key"), "密钥不应写入配置文件: {text}");
         assert!(!text.contains("sk-secret-123"));
+        assert!(!text.contains("ov-secret-456"));
 
         // 反序列化仍接受外部传入的 api_key（前端保存路径需要）。
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.model.api_key, "", "文件读取后密钥应为空");
         let from_json: AppConfig = serde_json::from_str(
-            r#"{"library_root": "D:/库", "model": {"api_key": "sk-x"}}"#,
+            r#"{"library_root": "D:/库", "model": {"api_key": "sk-x"}, "openviking": {"api_key": "ov-x"}}"#,
         )
         .unwrap();
         assert_eq!(from_json.model.api_key, "sk-x");
+        assert_eq!(from_json.openviking.api_key, "ov-x");
     }
 
     #[test]
@@ -616,4 +648,4 @@ mod tests {
         assert!(!category_exists(&tree, "20-知识/不存在"));
         assert!(!category_exists(&tree, ""));
     }
-}
+}
