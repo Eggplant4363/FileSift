@@ -274,6 +274,10 @@
 				/>
 			</div>
 			<div class="row">
+				<label class="label" for="ov-assist">语义检索辅助分类</label>
+				<input id="ov-assist" type="checkbox" bind:checked={draft.openviking.assist_classification} />
+			</div>
+			<div class="row">
 				<button disabled={ovTesting} onclick={onTestOpenViking}>
 					{ovTesting ? "测试中…" : "测试连接"}
 				</button>
@@ -282,8 +286,9 @@
 				{/if}
 			</div>
 			<p class="hint">
-				用于语义检索辅助分类与库内文件索引（v0.2 接入）。API 密钥只存入 Windows 凭据管理器，
-				绝不写入配置文件。
+				用于语义检索辅助分类与库内文件索引。开启「语义检索辅助分类」后，分类前会检索库内相似
+				文件并注入其类目作为参考，归档后的文件会索引进 OpenViking；服务不可用时自动降级
+				（不注入/不索引），绝不阻塞归档。API 密钥只存入 Windows 凭据管理器，绝不写入配置文件。
 			</p>
 		</section>
 

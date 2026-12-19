@@ -1,9 +1,10 @@
 //! LLM 分类器（DESIGN.md ⑤）：OpenAI 兼容客户端 + 提示词构建 + JSON 结果校验。
 //!
-//! RAG（OpenViking 检索相似文件）是 v0.2 的事；本版分类只依据
-//! 类目树 + 文件元数据 + 内容摘要。模型输出必须通过校验（置信度合法等），
-//! 校验失败最多重试 2 次。类目允许模型建议新路径（sanitize 校验后由
-//! 管线/审核流程创建，见 config::sanitize_category_path）。
+//! 分类上下文 = 类目树 + 文件元数据 + 内容摘要 + （可选）OpenViking
+//! 相似文件检索注入（v0.2 语义检索，调用方传入已格式化的块）。
+//! 模型输出必须通过校验（置信度合法等），校验失败最多重试 2 次。
+//! 类目允许模型建议新路径（sanitize 校验后由管线/审核流程创建，
+//! 见 config::sanitize_category_path）。
 
 use std::time::Instant;
 use std::time::Duration;
@@ -62,7 +63,13 @@ fn render_recursive(nodes: &[Category], depth: usize, out: &mut String) {
 ///
 /// `allow_new_categories` 为 false 时（设置「自动新建类目」关闭），提示词
 /// 限定只能从现有类目选择，并引导低置信输出（转审核队列）。
-pub fn build_prompt(input: &ClassifyInput, allow_new_categories: bool) -> String {
+/// `similar` 为 OpenViking 相似文件检索结果的格式化块（v0.2 语义检索
+/// 注入）；None 表示不注入。
+pub fn build_prompt(
+    input: &ClassifyInput,
+    allow_new_categories: bool,
+    similar: Option<&str>,
+) -> String {
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
     p.push_str("## 类目树\n");
@@ -90,7 +97,14 @@ pub fn build_prompt(input: &ClassifyInput, allow_new_categories: bool) -> String
             .excerpt
             .unwrap_or("（未提取到文本内容，请仅依据元数据判断）"),
     );
-    p.push_str("\n\n## 输出要求\n");
+    match similar {
+        Some(block) => {
+            p.push_str("\n");
+            p.push_str(block);
+        }
+        None => p.push_str("\n"),
+    }
+    p.push_str("\n## 输出要求\n");
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
     p.push_str("{\"category\": \"类目完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
     p.push_str("要求：\n");
@@ -220,8 +234,12 @@ fn apply_auth(
 ///
 /// 网络错误/服务错误立即返回（文件转入 waiting_model 等待重试）；
 /// 输出校验失败时重试，最多 [`MAX_ATTEMPTS`] 次。
-pub fn classify(model: &ModelConfig, input: &ClassifyInput) -> Result<ClassifyResult, String> {
-    let prompt = build_prompt(input, model.auto_create_categories);
+pub fn classify(
+    model: &ModelConfig,
+    input: &ClassifyInput,
+    similar: Option<&str>,
+) -> Result<ClassifyResult, String> {
+    let prompt = build_prompt(input, model.auto_create_categories, similar);
     let client = reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .build()
@@ -413,7 +431,7 @@ mod tests {
 
     #[test]
     fn build_prompt_contains_key_parts() {
-        let p = build_prompt(&input(Some("量子计算综述内容")), true);
+        let p = build_prompt(&input(Some("量子计算综述内容")), true, None);
         assert!(p.contains("10-项目"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
@@ -425,7 +443,7 @@ mod tests {
 
     #[test]
     fn build_prompt_handles_missing_excerpt() {
-        let p = build_prompt(&input(None), true);
+        let p = build_prompt(&input(None), true, None);
         assert!(p.contains("未提取到文本内容"));
     }
 
@@ -523,7 +541,7 @@ mod tests {
             max_batch: 5,
             auto_create_categories: true,
         };
-        let err = classify(&model, &input(Some("内容"))).unwrap_err();
+        let err = classify(&model, &input(Some("内容")), None).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");
     }
 
@@ -559,7 +577,7 @@ mod tests {
 
     #[test]
     fn build_prompt_allows_new_categories() {
-        let p = build_prompt(&input(Some("内容")), true);
+        let p = build_prompt(&input(Some("内容")), true, None);
         assert!(p.contains("可以建议一个新类目"));
         assert!(p.contains("最多两级"));
         assert!(!p.contains("category 必须是上面类目树中真实存在的路径"));
@@ -575,12 +593,27 @@ mod tests {
     #[test]
     fn prompt_gates_new_category_suggestion() {
         let input = input(Some("内容"));
-        let on = build_prompt(&input, true);
+        let on = build_prompt(&input, true, None);
         assert!(on.contains("可以建议一个新类目"));
-        let off = build_prompt(&input, false);
+        let off = build_prompt(&input, false, None);
         assert!(!off.contains("可以建议一个新类目"));
         assert!(off.contains("不要建议新类目"));
         assert!(off.contains("不要建议新路径"));
         assert!(off.contains("confidence 给低"));
+    }
+    #[test]
+    fn build_prompt_includes_similar_block() {
+        let block = "## 库内相似文件（OpenViking 语义检索）\n- 20-知识/技术文章 | 0.87 | 综述\n归类时参考相似文件的类目保持一致。\n";
+        let with = build_prompt(&input(Some("内容")), true, Some(block));
+        assert!(with.contains("库内相似文件"));
+        assert!(with.contains("20-知识/技术文章"));
+        // 块位于内容摘要与输出要求之间。
+        let excerpt_pos = with.find("内容摘要").unwrap();
+        let block_pos = with.find("库内相似文件").unwrap();
+        let output_pos = with.find("输出要求").unwrap();
+        assert!(excerpt_pos < block_pos && block_pos < output_pos);
+        // 不注入时无块。
+        let without = build_prompt(&input(Some("内容")), true, None);
+        assert!(!without.contains("库内相似文件"));
     }
 }

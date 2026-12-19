@@ -28,7 +28,7 @@ function fakeConfig(): AppConfig {
 			max_batch: 5,
 			auto_create_categories: true
 		},
-		openviking: { base_url: "http://10.10.1.8:1933" },
+		openviking: { base_url: "http://10.10.1.8:1933", assist_classification: true },
 		scan_existing: false
 	};
 }

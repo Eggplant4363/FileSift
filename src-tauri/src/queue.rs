@@ -13,6 +13,7 @@ use crate::classifier::{self, ClassifyInput};
 use crate::config::{self, AppConfig};
 use crate::extractor;
 use crate::filer;
+use crate::openviking;
 use crate::rules;
 use crate::store::{ClassifyFields, STATUS_WAITING_MODEL, Store};
 use crate::watcher::Detected;
@@ -257,7 +258,7 @@ fn classify_and_file(
             reason: &hit.reason,
         };
         match archive(store, cfg, id, source_path, file_name, ext, &fields) {
-            Ok(()) => {}
+            Ok(dest) => ov_index(cfg, file_name, &dest, &hit.category, &[]),
             Err(e) => {
                 activity::record("error", "管线", &format!("规则归档失败 {file_name}: {e}"));
                 if let Err(e2) = store.mark_error(id, &e) {
@@ -269,6 +270,8 @@ fn classify_and_file(
     }
 
     // ② LLM 分类。
+    // OpenViking 语义检索：分类前检索库内相似文件，把其类目注入提示词作参考（失败降级为不注入）。
+    let similar_block = ov_similar_context(cfg, excerpt);
     let input = ClassifyInput {
         file_name,
         ext,
@@ -277,7 +280,7 @@ fn classify_and_file(
         excerpt,
         categories: &cfg.categories,
     };
-    match classifier::classify(&cfg.model, &input) {
+    match classifier::classify(&cfg.model, &input, similar_block.as_deref()) {
         Ok(result) => {
             let fields = ClassifyFields {
                 category: &result.category,
@@ -310,10 +313,13 @@ fn classify_and_file(
                 } else {
                     // 高置信 → 自动归档；新类目建议先建类（持久化 + 活动日志）。
                     ensure_new_category(cfg, config_path, &result.category, "管线");
-                    if let Err(e) = archive(store, cfg, id, source_path, file_name, ext, &fields) {
-                        activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
-                        if let Err(e2) = store.mark_error(id, &e) {
-                            log::error!("台账更新失败 {file_name}: {e2}");
+                    match archive(store, cfg, id, source_path, file_name, ext, &fields) {
+                        Ok(dest) => ov_index(cfg, file_name, &dest, &result.category, &result.tags),
+                        Err(e) => {
+                            activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
+                            if let Err(e2) = store.mark_error(id, &e) {
+                                log::error!("台账更新失败 {file_name}: {e2}");
+                            }
                         }
                     }
                 }
@@ -349,7 +355,77 @@ fn classify_and_file(
     }
 }
 
-/// 归档：类目路径 → 库内目录，解析目标文件名，移动并写台账。
+/// 构建 OpenViking 客户端（辅助开关关闭或未配置服务地址时返回 None）。
+fn ov_client(cfg: &AppConfig) -> Option<openviking::OvClient> {
+    if !cfg.openviking.assist_classification {
+        return None;
+    }
+    if cfg.openviking.base_url.trim().is_empty() {
+        return None;
+    }
+    match openviking::OvClient::new(&cfg.openviking.base_url, &cfg.openviking.api_key) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            log::warn!("OpenViking 客户端创建失败: {e}");
+            None
+        }
+    }
+}
+
+/// 语义检索注入块：用内容摘要作查询检索库内相似文件。
+/// 开关关/未配置/无摘要/无命中/检索失败都返回 None（降级为不注入）。
+fn ov_similar_context(cfg: &AppConfig, excerpt: Option<&str>) -> Option<String> {
+    let excerpt = excerpt?.trim();
+    if excerpt.is_empty() {
+        return None;
+    }
+    let client = ov_client(cfg)?;
+    match openviking::search_similar(&client, excerpt, 5) {
+        Ok(hits) if hits.is_empty() => None,
+        Ok(hits) => Some(format_similar_block(&hits)),
+        Err(e) => {
+            activity::record(
+                "warn",
+                "管线",
+                &format!("OpenViking 检索失败（不注入继续分类）: {e}"),
+            );
+            None
+        }
+    }
+}
+
+/// 归档文件索引进 OpenViking（best-effort：失败只记日志，不影响归档）。
+fn ov_index(cfg: &AppConfig, file_name: &str, dest: &str, category: &str, tags: &[String]) {
+    let Some(client) = ov_client(cfg) else {
+        return;
+    };
+    match openviking::index_archived_file(&client, dest, category, tags) {
+        Ok(()) => activity::record(
+            "info",
+            "管线",
+            &format!("OpenViking 已索引: {file_name} → {category}"),
+        ),
+        Err(e) => activity::record(
+            "warn",
+            "管线",
+            &format!("OpenViking 索引失败（不影响归档）: {file_name}: {e}"),
+        ),
+    }
+}
+
+/// 相似命中格式化为提示词注入块。
+fn format_similar_block(hits: &[openviking::SimilarHit]) -> String {
+    let mut s = String::from(
+        "## 库内相似文件（OpenViking 语义检索）\n以下是库内已归档文件中与当前文件语义最相似的几个（类目 | 得分 | 摘要）：\n",
+    );
+    for h in hits {
+        s.push_str(&format!("- {} | {:.2} | {}\n", h.category, h.score, h.summary));
+    }
+    s.push_str("归类时参考相似文件的类目保持一致；若内容与相似文件明显不符，以内容为准并降低置信度。\n");
+    s
+}
+
+/// 归档：类目路径 → 库内目录，解析目标文件名，移动并写台账。返回归档后的目标路径。
 fn archive(
     store: &Store,
     cfg: &AppConfig,
@@ -358,7 +434,7 @@ fn archive(
     file_name: &str,
     ext: &str,
     fields: &ClassifyFields,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let dest_dir = category_dir(&cfg.library_root, fields.category)?;
     let target_name = filer::resolve_target_name(fields.new_name, file_name, ext);
     let dest = filer::archive_file(Path::new(source_path), Path::new(&dest_dir), &target_name)?;
@@ -372,7 +448,7 @@ fn archive(
             fields.reason
         ),
     );
-    Ok(())
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 /// 空闲重试：把 waiting_model 的文件重新走分类流程（已提取，不重复提取）。
@@ -426,6 +502,8 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.library_root = lib_root.to_string();
         cfg.model.endpoint = "http://127.0.0.1:9".to_string();
+        // OpenViking 辅助默认关闭：现有测试不发起真实网络请求（新测试显式开启）。
+        cfg.openviking.assist_classification = false;
         cfg
     }
 
@@ -638,22 +716,66 @@ mod tests {
         assert_eq!(counts.total, 3);
         let _ = STATUS_REVIEW;
     }
-    /// 一次性 mock 模型服务：接受一条连接并返回 canned chat completion。
-    fn mock_model_server(content_json: &str) -> (String, std::thread::JoinHandle<()>) {
+    /// 读一条 HTTP 请求：返回（请求行+头, body）。
+    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
+        use std::io::Read;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end: Option<usize> = None;
+        let mut content_length = 0usize;
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let headers = String::from_utf8_lossy(&buf[..pos]).into_owned();
+                            for line in headers.lines() {
+                                // HTTP 头字段名大小写不敏感（reqwest 用小写）。
+                                let lower = line.to_ascii_lowercase();
+                                if let Some(v) = lower.strip_prefix("content-length:") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + content_length {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let he = header_end.unwrap_or(buf.len());
+        let head = String::from_utf8_lossy(&buf[..he]).into_owned();
+        let body_end = (he + content_length).min(buf.len());
+        let body = String::from_utf8_lossy(&buf[he..body_end]).into_owned();
+        (head, body)
+    }
+
+    /// 一次性 mock 模型服务：接受一条连接并返回 canned chat completion；
+    /// 同时捕获请求文本（用于断言提示词注入内容）。
+    fn mock_model_server(content_json: &str) -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let body = content_json.to_string();
         let handle = std::thread::spawn(move || {
-            use std::io::{Read, Write};
+            use std::io::Write;
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 8192];
-                let _ = stream.read(&mut buf); // 不解析请求内容。
+                let (head, body_req) = read_http_request(&mut stream);
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                format!("{head}{body_req}")
+            } else {
+                String::new()
             }
         });
         (format!("http://{addr}"), handle)
@@ -751,5 +873,210 @@ mod tests {
         let rec = store.get(id).unwrap().unwrap();
         assert_eq!(rec.status, STATUS_REVIEW);
         assert!(file.exists());
+    }
+
+    /// mock OpenViking 服务器：/mcp 响应 find（find_ok 控制成败）与 add_resource，
+    /// /api/v1/resources/* 接受上传。expected_calls = 接受的连接数。
+    /// 返回 (base_url, handle → (mcp_calls, uploads))。
+    fn mock_ov_server(
+        find_ok: bool,
+        expected_calls: usize,
+    ) -> (String, std::thread::JoinHandle<(usize, usize)>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut mcp_calls = 0usize;
+            let mut uploads = 0usize;
+            for stream in listener.incoming().take(expected_calls) {
+                let Ok(mut stream) = stream else { continue };
+                let (head, body) = read_http_request(&mut stream);
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split(' ').nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                if path == "/mcp" {
+                    mcp_calls += 1;
+                    let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let tool = req
+                        .pointer("/params/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let (text, is_error) = match tool.as_str() {
+                        "find" if find_ok => (
+                            serde_json::json!([
+                                {
+                                    "uri": "viking://~/resources/filesift/20-知识/技术文章/旧文章.txt",
+                                    "tags": ["filesift=1", "category=20-知识/技术文章"],
+                                    "summary": "一篇旧技术文章",
+                                    "score": 0.87
+                                }
+                            ])
+                            .to_string(),
+                            false,
+                        ),
+                        "find" => ("Error executing tool find".to_string(), true),
+                        "add_resource" => (
+                            format!("HTTP POST the file bytes to:\n\n  http://{addr}/api/v1/resources/temp_upload?token=abc123\n\nexpires in ~10 minutes"),
+                            false,
+                        ),
+                        _ => (String::new(), false),
+                    };
+                    let resp_body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": is_error,
+                        }
+                    })
+                    .to_string();
+                    let sse = format!("event: message\ndata: {resp_body}\n\n");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if path.starts_with("/api/v1/resources/") {
+                    uploads += 1;
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+            }
+            (mcp_calls, uploads)
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn ov_similar_injected_and_archived_file_indexed() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        // 模型：现有类目 + 高置信 → 自动归档；捕获请求断言注入块。
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识/技术文章", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        // OpenViking mock：find 命中 + add_resource 上传指令 + 接受上传（3 连接）。
+        let (ov_base, ov_h) = mock_ov_server(true, 3);
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        let model_request = model_h.join().unwrap();
+        let (mcp_calls, uploads) = ov_h.join().unwrap();
+        // 提示词里有相似文件注入块（含命中类目）。
+        assert!(
+            model_request.contains("库内相似文件"),
+            "缺少注入块: {model_request}"
+        );
+        assert!(model_request.contains("20-知识/技术文章"));
+        // 归档 + 索引：find + add_resource 共 2 次 MCP 调用，上传 1 次。
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(mcp_calls, 2);
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn ov_find_failure_degrades_without_blocking_archive() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识/技术文章", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        // find 失败（isError）→ 降级不注入；索引照常（3 连接）。
+        let (ov_base, ov_h) = mock_ov_server(false, 3);
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        let model_request = model_h.join().unwrap();
+        let (mcp_calls, uploads) = ov_h.join().unwrap();
+        // 无注入块（检索失败），但归档照常、索引不受影响。
+        assert!(!model_request.contains("库内相似文件"));
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(mcp_calls, 2);
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn ov_helpers_gate_and_format() {
+        // 开关关 → 无客户端（不会发网络请求）。
+        let mut cfg = test_cfg(r"D:\库");
+        cfg.openviking.assist_classification = false;
+        cfg.openviking.base_url = "http://127.0.0.1:1".to_string();
+        assert!(ov_client(&cfg).is_none());
+        // 服务地址空 → 无客户端。
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = "  ".to_string();
+        assert!(ov_client(&cfg).is_none());
+        // 无摘要 → 无注入块。
+        assert!(ov_similar_context(&cfg, None).is_none());
+        assert!(ov_similar_context(&cfg, Some("   ")).is_none());
+        // 格式化：类目 | 得分 | 摘要。
+        let hits = vec![openviking::SimilarHit {
+            category: "20-知识/技术文章".to_string(),
+            summary: "综述".to_string(),
+            score: 0.876,
+        }];
+        let block = format_similar_block(&hits);
+        assert!(block.contains("库内相似文件"));
+        assert!(block.contains("- 20-知识/技术文章 | 0.88 | 综述"));
     }
 }

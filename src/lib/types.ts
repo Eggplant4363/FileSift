@@ -42,6 +42,8 @@ export interface OpenVikingConfig {
 	base_url: string;
 	/** API 密钥（存 Windows 凭据管理器；get_config 不回传，由 get_openviking_api_key 单独读取）。 */
 	api_key?: string;
+	/** 语义检索辅助分类（默认 true）：分类前检索相似文件注入类目；归档后索引。 */
+	assist_classification: boolean;
 }
 
 export interface AppConfig {

@@ -1,20 +1,39 @@
-//! OpenViking 服务客户端（设置页「测试连接」）。
+//! OpenViking 客户端：连通性测试 + MCP 语义检索（分类注入）+ 归档索引。
 //!
-//! v0.2 才接入语义检索辅助分类；本版提供连通性 + 密钥校验：
-//! `GET /health` 存活检查（无需鉴权，响应含 version/auth_mode）→
-//! 配置了密钥时走 MCP 规范端点 `POST /mcp`（initialize 握手）校验：
-//! 2xx = 密钥有效，401 = 无效。
+//! 协议要点（实测 v0.5.9）：
+//! - MCP 端点 `POST /mcp`，JSON-RPC 2.0，响应为 SSE（取 `data:` 行解析）；
+//!   服务端不要求会话头，每次调用独立 POST 即可。
+//! - 鉴权：`Authorization: Bearer <api_key>`；上传 URL 自带 token 无需鉴权。
+//! - 语义检索用 `find` 工具（context_type=resource + tags 过滤 FileSift 索引）；
+//!   归档索引用 `add_resource`（本地路径 → 返回上传指令 → multipart 上传）。
 //!
-//! 为什么用 POST 而不是 GET：MCP 规范方法是 POST；部分 OpenViking 版本
-//! 只接受 POST（GET /mcp 返回 405 Method Not Allowed），POST 握手跨版本稳定。
+//! 管线集成原则：检索/索引全部 best-effort——OpenViking 故障时降级为
+//! 无注入分类/不索引，绝不阻塞归档。
 
 use std::time::Duration;
 use std::time::Instant;
 
+use serde_json::{Value, json};
+
 use crate::classifier::TestResult;
 
+/// FileSift 索引的资源目录（调用者账号私有空间）。
+pub const FILESIFT_PARENT: &str = "viking://~/resources/filesift";
+/// 索引标签：find 过滤用（只搜 FileSift 索引的文件）。
+pub const FILESIFT_TAG: &str = "filesift=1";
+/// 类目标签前缀：检索结果据此还原文件所在类目。
+pub const CATEGORY_TAG_PREFIX: &str = "category=";
+/// 索引文件大小上限（超过则跳过，只记日志）。
+pub const MAX_INDEX_BYTES: u64 = 20 * 1024 * 1024;
+/// 检索查询文本截断长度（字符）。
+const QUERY_MAX_CHARS: usize = 600;
+
+// ---------------------------------------------------------------------------
+// 连通性测试（设置页「测试连接」）
+// ---------------------------------------------------------------------------
+
 /// MCP initialize 握手请求体（仅用于鉴权校验，不关心响应内容）。
-const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.1.0"}}}"#;
+const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.0"}}}"#;
 
 /// /health 响应中的服务信息（宽容解析：字段缺失或非 JSON 不影响测试）。
 struct ServerInfo {
@@ -46,7 +65,7 @@ fn parse_health(body: &str) -> ServerInfo {
 
 /// 测试 OpenViking 服务连通性（可选校验 API 密钥）。
 pub fn test_openviking(base_url: &str, api_key: &str) -> Result<TestResult, String> {
-    let base = base_url.trim_end_matches('/');
+    let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("服务地址不能为空".to_string());
     }
@@ -124,6 +143,315 @@ pub fn test_openviking(base_url: &str, api_key: &str) -> Result<TestResult, Stri
     }
 }
 
+// ---------------------------------------------------------------------------
+// MCP 客户端（语义检索 + 归档索引）
+// ---------------------------------------------------------------------------
+
+/// OpenViking MCP 客户端（阻塞式，管线线程内使用）。
+pub struct OvClient {
+    base: String,
+    key: String,
+    client: reqwest::blocking::Client,
+}
+
+impl OvClient {
+    pub fn new(base_url: &str, api_key: &str) -> Result<Self, String> {
+        let base = base_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Err("OpenViking 服务地址为空".to_string());
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+        Ok(Self {
+            base,
+            key: api_key.trim().to_string(),
+            client,
+        })
+    }
+
+    /// JSON-RPC 2.0 调用；SSE 响应取第一条可解析的 `data:` 行。
+    fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let resp = self
+            .client
+            .post(format!("{}/mcp", self.base))
+            .bearer_auth(&self.key)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .map_err(|e| format!("OpenViking 请求失败: {e}"))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .map_err(|e| format!("读取 OpenViking 响应失败: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("OpenViking 返回 {status}"));
+        }
+        for line in text.lines() {
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            if let Some(err) = v.get("error") {
+                let msg = err
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("未知错误");
+                return Err(format!("OpenViking RPC 错误: {msg}"));
+            }
+            if let Some(result) = v.get("result") {
+                return Ok(result.clone());
+            }
+        }
+        Err("无法解析 OpenViking 响应".to_string())
+    }
+
+    /// tools/call：返回工具输出文本（content[0].text）；isError → Err。
+    pub fn tool_call(&self, name: &str, args: Value) -> Result<String, String> {
+        let result = self.rpc("tools/call", json!({"name": name, "arguments": args}))?;
+        if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+            let msg = result
+                .pointer("/content/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("未知错误");
+            return Err(format!("OpenViking 工具 {name} 失败: {msg}"));
+        }
+        result
+            .pointer("/content/0/text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| format!("OpenViking 工具 {name} 未返回文本内容"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 语义检索（分类前注入相似文件类目）
+// ---------------------------------------------------------------------------
+
+/// 相似文件命中（类目与摘要从 find 结果提取）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimilarHit {
+    pub category: String,
+    pub summary: String,
+    pub score: f64,
+}
+
+/// 语义检索：与查询最相似的库内文件（只搜 FileSift 索引，filesift=1 标签）。
+pub fn search_similar(client: &OvClient, query: &str, limit: u32) -> Result<Vec<SimilarHit>, String> {
+    let q: String = query.trim().chars().take(QUERY_MAX_CHARS).collect();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let args = json!({
+        "query": q,
+        "limit": limit.clamp(1, 20),
+        "context_type": ["resource"],
+        "tags": [FILESIFT_TAG],
+    });
+    let text = client.tool_call("find", args)?;
+    Ok(parse_find_text(&text))
+}
+
+/// 解析 find 输出文本为命中列表。容忍三种形态：
+/// 1. JSON 数组或含 results/items/hits/resources 数组的对象；
+/// 2. JSON {"result": "<内嵌 JSON 或格式化文本>"}（可双层）；
+/// 3. 格式化文本（行内含 category= 与 score=）。
+fn parse_find_text(text: &str) -> Vec<SimilarHit> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    let mut current = t.to_string();
+    for _ in 0..3 {
+        let Ok(v) = serde_json::from_str::<Value>(&current) else {
+            break;
+        };
+        if let Some(hits) = hits_from_value(&v) {
+            return hits;
+        }
+        match v.get("result").and_then(|r| r.as_str()) {
+            Some(inner) => current = inner.trim().to_string(),
+            None => break,
+        }
+    }
+    parse_find_lines(t)
+}
+
+/// 从 JSON 值提取命中数组；无数组形态返回 None。
+fn hits_from_value(v: &Value) -> Option<Vec<SimilarHit>> {
+    let arr = v
+        .as_array()
+        .cloned()
+        .or_else(|| {
+            ["results", "items", "hits", "resources"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(|x| x.as_array()))
+                .cloned()
+        })?;
+    let mut hits = Vec::new();
+    for item in arr {
+        let category = extract_category(&item);
+        if category.is_empty() {
+            continue; // 无类目的条目无法参考，跳过。
+        }
+        let summary = item
+            .get("summary")
+            .or_else(|| item.get("abstract"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(80)
+            .collect();
+        let score = item.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        hits.push(SimilarHit {
+            category,
+            summary,
+            score,
+        });
+    }
+    Some(hits)
+}
+
+/// 条目的类目：优先 category= 标签，其次 URI 路径（filesift 目录下的类目段）。
+fn extract_category(item: &Value) -> String {
+    if let Some(tags) = item.get("tags").and_then(|t| t.as_array()) {
+        for tag in tags.iter().filter_map(|t| t.as_str()) {
+            if let Some(cat) = tag.strip_prefix(CATEGORY_TAG_PREFIX) {
+                if !cat.is_empty() {
+                    return cat.to_string();
+                }
+            }
+        }
+    }
+    if let Some(uri) = item.get("uri").and_then(|u| u.as_str()) {
+        let prefix = "viking://~/resources/filesift/";
+        if let Some(rest) = uri.strip_prefix(prefix) {
+            let segs: Vec<&str> = rest.split('/').collect();
+            if segs.len() >= 2 {
+                return segs[..segs.len() - 1].join("/");
+            }
+        }
+    }
+    String::new()
+}
+
+/// 格式化文本兜底：提取同一行内的 category= 与 score=。
+fn parse_find_lines(text: &str) -> Vec<SimilarHit> {
+    let mut hits = Vec::new();
+    for line in text.lines() {
+        let Some(cat_idx) = line.find(CATEGORY_TAG_PREFIX) else {
+            continue;
+        };
+        let rest = &line[cat_idx + CATEGORY_TAG_PREFIX.len()..];
+        let cat: String = rest
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '|' && *c != ',')
+            .collect();
+        if cat.is_empty() {
+            continue;
+        }
+        let score = line
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("score=").and_then(|s| s.parse::<f64>().ok()))
+            .unwrap_or(0.0);
+        hits.push(SimilarHit {
+            category: cat,
+            summary: String::new(),
+            score,
+        });
+    }
+    hits
+}
+
+// ---------------------------------------------------------------------------
+// 归档索引（add_resource 上传指令 + multipart 上传）
+// ---------------------------------------------------------------------------
+
+/// 从 add_resource 响应文本提取带 token 的上传 URL。
+fn extract_upload_url(text: &str) -> Option<String> {
+    let start = text.find("http")?;
+    let rest = &text[start..];
+    let end = rest.chars().take_while(|c| !c.is_whitespace()).count();
+    let url = &rest[..end];
+    if url.contains("/api/v1/resources/") && url.contains("token=") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
+/// 把归档后的文件索引进 OpenViking：add_resource 取上传指令 → multipart 上传。
+///
+/// best-effort：调用方失败只记日志，不阻塞归档。类目以 category= 标签写入，
+/// 检索时据此还原相似文件的类目。
+pub fn index_archived_file(
+    client: &OvClient,
+    local_path: &str,
+    category: &str,
+    extra_tags: &[String],
+) -> Result<(), String> {
+    let path = std::path::Path::new(local_path);
+    let meta = std::fs::metadata(path).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    if meta.len() > MAX_INDEX_BYTES {
+        return Err(format!(
+            "文件超过 {} MB，跳过索引",
+            MAX_INDEX_BYTES / 1024 / 1024
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| local_path.to_string());
+
+    let mut tags = vec![
+        FILESIFT_TAG.to_string(),
+        format!("{CATEGORY_TAG_PREFIX}{category}"),
+    ];
+    tags.extend(extra_tags.iter().cloned());
+    tags.sort();
+    tags.dedup();
+
+    let args = json!({
+        "path": local_path,
+        "parent": FILESIFT_PARENT,
+        "tags": tags,
+        "description": format!("FileSift 归档: {file_name} → {category}"),
+    });
+    let text = client.tool_call("add_resource", args)?;
+    let url = extract_upload_url(&text)
+        .ok_or_else(|| "add_resource 响应中未解析到上传地址".to_string())?;
+
+    // multipart/form-data 上传（字段名 file，服务端自动摄取）。
+    let bytes = std::fs::read(path).map_err(|e| format!("读取文件字节失败: {e}"))?;
+    let boundary = "----filesiftboundary9f3c1e7a";
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let resp = client
+        .client
+        .post(&url)
+        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+        .body(body)
+        .send()
+        .map_err(|e| format!("上传失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("上传返回 {}", resp.status()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +469,9 @@ mod tests {
 
     #[test]
     fn parse_health_tolerates_shapes() {
-        let info = parse_health(r#"{"status":"ok","healthy":true,"version":"v0.5.9","auth_mode":"api_key"}"#);
+        let info = parse_health(
+            r#"{"status":"ok","healthy":true,"version":"v0.5.9","auth_mode":"api_key"}"#,
+        );
         assert_eq!(info.version, "v0.5.9");
         assert_eq!(info.auth_mode, "api_key");
 
@@ -153,5 +483,72 @@ mod tests {
         // 非 JSON。
         let info = parse_health("not json");
         assert_eq!(info.version, "");
+    }
+
+    #[test]
+    fn parse_find_text_json_array() {
+        let text = r#"[{"uri": "viking://~/resources/filesift/a.txt", "tags": ["filesift=1", "category=20-知识/技术文章"], "summary": "综述", "score": 0.87}]"#;
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].category, "20-知识/技术文章");
+        assert_eq!(hits[0].summary, "综述");
+        assert!((hits[0].score - 0.87).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_find_text_double_encoded_result() {
+        // {"result": "<内嵌 JSON 字符串>"}（outputSchema 形态）。
+        let inner = r#"[{"tags": ["category=30-资料/安装包"], "score": 0.6}]"#;
+        let text = json!({"result": inner}).to_string();
+        let hits = parse_find_text(&text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].category, "30-资料/安装包");
+    }
+
+    #[test]
+    fn parse_find_text_uri_fallback_category() {
+        // 无 category 标签 → 从 URI 路径还原类目。
+        let text = r#"[{"uri": "viking://~/resources/filesift/10-项目/FileSift/notes.md", "score": 0.5}]"#;
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].category, "10-项目/FileSift");
+    }
+
+    #[test]
+    fn parse_find_text_formatted_lines() {
+        let text = "- uri: viking://...\n  tags: filesift=1 category=20-知识/教程指南 score=0.42\n";
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].category, "20-知识/教程指南");
+        assert!((hits[0].score - 0.42).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_find_text_garbage_is_empty() {
+        assert!(parse_find_text("").is_empty());
+        assert!(parse_find_text("no hits here").is_empty());
+        // 无类目条目被跳过。
+        assert!(parse_find_text(r#"[{"score": 0.9}]"#).is_empty());
+    }
+
+    #[test]
+    fn extract_upload_url_from_instruction() {
+        let text = "Local file detected — upload it.\n\nHTTP POST the file bytes to:\n\n  http://10.10.1.8:1933/api/v1/resources/temp_upload?token=dIG2JGWmRb\n\nexpires.";
+        let url = extract_upload_url(text).unwrap();
+        assert_eq!(url, "http://10.10.1.8:1933/api/v1/resources/temp_upload?token=dIG2JGWmRb");
+        assert!(extract_upload_url("no url here").is_none());
+        assert!(extract_upload_url("http://x/other?token=1").is_none()); // 非资源上传路径
+    }
+
+    #[test]
+    fn ov_client_empty_base_errors() {
+        assert!(OvClient::new("  ", "k").is_err());
+    }
+
+    #[test]
+    fn search_similar_empty_query_is_ok() {
+        let client = OvClient::new("http://127.0.0.1:9", "k").unwrap();
+        let hits = search_similar(&client, "   ", 5).unwrap();
+        assert!(hits.is_empty()); // 空查询不发请求。
     }
 }

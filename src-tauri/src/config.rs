@@ -142,6 +142,11 @@ pub struct OpenVikingConfig {
     /// API 密钥（只存 Windows 凭据管理器，config.json 永不落盘）。
     #[serde(default, skip_serializing)]
     pub api_key: String,
+    /// 语义检索辅助分类（v0.2）：分类前检索 OpenViking 相似文件并注入
+    /// 其类目到提示词；归档后的文件索引进 OpenViking。服务不可用时
+    /// 自动降级（不注入/不索引），绝不阻塞归档。
+    #[serde(default = "default_true")]
+    pub assist_classification: bool,
 }
 
 impl Default for OpenVikingConfig {
@@ -149,6 +154,7 @@ impl Default for OpenVikingConfig {
         Self {
             base_url: default_ov_url(),
             api_key: String::new(),
+            assist_classification: true,
         }
     }
 }
@@ -456,10 +462,12 @@ mod tests {
         let cfg = AppConfig::default();
         assert!(cfg.model.auto_create_categories);
         assert!(!cfg.scan_existing);
+        assert!(cfg.openviking.assist_classification);
         // 旧配置（两个字段都缺失）→ 取默认值。
         let parsed: AppConfig = serde_json::from_str(r#"{"library_root": "D:/库"}"#).unwrap();
         assert!(parsed.model.auto_create_categories);
         assert!(!parsed.scan_existing);
+        assert!(parsed.openviking.assist_classification);
         // 显式值往返。
         let mut cfg2 = AppConfig::default();
         cfg2.model.auto_create_categories = false;
