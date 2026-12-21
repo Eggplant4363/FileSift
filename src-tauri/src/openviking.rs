@@ -29,13 +29,15 @@ pub const CATEGORY_TAG_PREFIX: &str = "category=";
 pub const MAX_INDEX_BYTES: u64 = 20 * 1024 * 1024;
 /// 检索查询文本截断长度（字符）。
 const QUERY_MAX_CHARS: usize = 600;
+/// 检索命中摘要最大字符数（注入提示词前截断）。
+const SUMMARY_MAX_CHARS: usize = 80;
 
 // ---------------------------------------------------------------------------
 // 连通性测试（设置页「测试连接」）
 // ---------------------------------------------------------------------------
 
 /// MCP initialize 握手请求体（仅用于鉴权校验，不关心响应内容）。
-const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.2"}}}"#;
+const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.3"}}}"#;
 
 /// /health 响应中的服务信息（宽容解析：字段缺失或非 JSON 不影响测试）。
 struct ServerInfo {
@@ -263,7 +265,8 @@ pub fn search_similar(client: &OvClient, query: &str, limit: u32) -> Result<Vec<
 /// 解析 find 输出文本为命中列表。容忍三种形态：
 /// 1. JSON 数组或含 results/items/hits/resources 数组的对象；
 /// 2. JSON {"result": "<内嵌 JSON 或格式化文本>"}（可双层）；
-/// 3. 格式化文本（行内含 category= 与 score=）。
+/// 3. 格式化文本：v0.5.9 实测格式（条目行 `- [resource 91%] <uri> tags=[..., "folder=xx"]`
+///    加缩进摘要行）与旧格式（行内含 folder=/category= 标记与 score= 词元）。
 fn parse_find_text(text: &str) -> Vec<SimilarHit> {
     let t = text.trim();
     if t.is_empty() {
@@ -308,7 +311,7 @@ fn hits_from_value(v: &Value) -> Option<Vec<SimilarHit>> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .chars()
-            .take(80)
+            .take(SUMMARY_MAX_CHARS)
             .collect();
         let score = item.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
         hits.push(SimilarHit {
@@ -334,35 +337,78 @@ fn extract_folder(item: &Value) -> String {
         }
     }
     if let Some(uri) = item.get("uri").and_then(|u| u.as_str()) {
-        let prefix = "viking://~/resources/filesift/";
-        if let Some(rest) = uri.strip_prefix(prefix) {
-            let segs: Vec<&str> = rest.split('/').collect();
-            if segs.len() >= 2 {
-                return segs[..segs.len() - 1].join("/");
-            }
-        }
+        return folder_from_uri(uri);
     }
     String::new()
 }
 
-/// 格式化文本兜底：提取同一行内的 folder=（或旧 category=）与 score=。
+/// 从资源 URI 还原库目录：取 `resources/filesift/` 之后的目录段
+/// （兼容 `~` 与 `user/<id>` 两种主目录形态；不足两级目录返回空）。
+fn folder_from_uri(uri: &str) -> String {
+    const MARK: &str = "resources/filesift/";
+    let Some(idx) = uri.find(MARK) else {
+        return String::new();
+    };
+    let segs: Vec<&str> = uri[idx + MARK.len()..].split('/').collect();
+    if segs.len() >= 2 {
+        segs[..segs.len() - 1].join("/")
+    } else {
+        String::new()
+    }
+}
+
+/// 格式化文本解析：v0.5.9 实测格式为条目行 `- [resource 91%] <uri> tags=[..., "folder=xx"]`
+/// 加缩进摘要行（多行拼接、截断）；兼容旧格式（行内含 folder=/category= 标记与
+/// score= 词元）。
 fn parse_find_lines(text: &str) -> Vec<SimilarHit> {
-    let mut hits = Vec::new();
+    let mut hits: Vec<SimilarHit> = Vec::new();
+    let mut current: Option<usize> = None; // 最近解析出的条目下标；None = 不接受摘要续行。
     for line in text.lines() {
+        let trimmed = line.trim();
+        // v0.5.9 条目行："- [" 开头且含百分比得分。
+        if line.starts_with("- [") {
+            if let Some(score) = extract_percent_score(line) {
+                current = line_folder(line).map(|folder| {
+                    hits.push(SimilarHit {
+                        folder,
+                        summary: String::new(),
+                        score,
+                    });
+                    hits.len() - 1
+                });
+                continue;
+            }
+        }
         // folder= 优先，旧 category= 兼容：取行内先出现者。
         let Some((idx, prefix_len)) = [FOLDER_TAG_PREFIX, CATEGORY_TAG_PREFIX]
             .iter()
             .filter_map(|p| line.find(*p).map(|i| (i, p.len())))
             .min_by_key(|&(i, _)| i)
         else {
+            // 缩进续行：拼到当前条目摘要。
+            if current.is_some()
+                && (line.starts_with(' ') || line.starts_with('\t'))
+                && !trimmed.is_empty()
+            {
+                if let Some(last) = current.and_then(|i| hits.get_mut(i)) {
+                    if !last.summary.is_empty() {
+                        last.summary.push(' ');
+                    }
+                    last.summary.push_str(trimmed);
+                    last.summary = last.summary.chars().take(SUMMARY_MAX_CHARS).collect();
+                }
+            }
             continue;
         };
         let rest = &line[idx + prefix_len..];
         let folder: String = rest
             .chars()
-            .take_while(|c| !c.is_whitespace() && *c != '|' && *c != ',')
+            .take_while(|c| {
+                !c.is_whitespace() && *c != '|' && *c != ',' && *c != '"' && *c != ']'
+            })
             .collect();
         if folder.is_empty() {
+            current = None;
             continue;
         }
         let score = line
@@ -374,8 +420,57 @@ fn parse_find_lines(text: &str) -> Vec<SimilarHit> {
             summary: String::new(),
             score,
         });
+        current = Some(hits.len() - 1);
     }
     hits
+}
+
+/// 从 v0.5.9 条目行提取百分比得分（`[resource 91%]` → 0.91）。
+fn extract_percent_score(line: &str) -> Option<f64> {
+    let pct = line.find('%')?;
+    let head = &line[..pct];
+    let bracket = head.rfind('[')?;
+    let digits: String = head[bracket + 1..]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<char>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits
+        .parse::<f64>()
+        .ok()
+        .map(|v| (v / 100.0).clamp(0.0, 1.0))
+}
+
+/// 条目行内的目录：folder=/category= 标签优先，再 URI 路径兜底。
+fn line_folder(line: &str) -> Option<String> {
+    for prefix in [FOLDER_TAG_PREFIX, CATEGORY_TAG_PREFIX] {
+        if let Some(idx) = line.find(prefix) {
+            let folder: String = line[idx + prefix.len()..]
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace() && *c != '"' && *c != ']' && *c != ',' && *c != '|'
+                })
+                .collect();
+            if !folder.is_empty() {
+                return Some(folder);
+            }
+        }
+    }
+    // URI 兜底：从行内资源路径还原目录。
+    if let Some(idx) = line.find("resources/filesift/") {
+        let candidate: String = line[idx..].chars().take_while(|c| !c.is_whitespace()).collect();
+        let folder = folder_from_uri(&candidate);
+        if !folder.is_empty() {
+            return Some(folder);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +649,53 @@ mod tests {
         let hits = parse_find_text(text);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].folder, "20-知识/教程指南");
+    }
+
+    #[test]
+    fn parse_find_text_v059_real_format() {
+        // v0.5.9 实测 find 输出：条目行 `- [resource NN%] <uri> tags=[...]` + 缩进摘要行，
+        // 条目间无空行。得分取百分比、目录取 folder= 标签、摘要取缩进行。
+        let text = "Found 2 item(s):\n\n- [resource 91%] viking://user/u/resources/filesift/90-归档/量子实验记录/笔记.md tags=[\"filesift=1\", \"folder=90-归档/量子实验记录\"]\n    这是一份学习笔记，涵盖量子纠缠与贝尔不等式。\n- [resource 40%] viking://user/u/resources/filesift/20-知识/技术文章/其他.md tags=[\"filesift=1\", \"folder=20-知识/技术文章\"]\n    另一篇文档摘要。\n";
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].folder, "90-归档/量子实验记录");
+        assert!((hits[0].score - 0.91).abs() < 1e-9);
+        assert_eq!(hits[0].summary, "这是一份学习笔记，涵盖量子纠缠与贝尔不等式。");
+        assert_eq!(hits[1].folder, "20-知识/技术文章");
+        assert!((hits[1].score - 0.40).abs() < 1e-9);
+        assert_eq!(hits[1].summary, "另一篇文档摘要。");
+    }
+
+    #[test]
+    fn parse_find_text_v059_summary_multiline_capped() {
+        // 多条缩进摘要行拼接后截断到 SUMMARY_MAX_CHARS。
+        let long = "折".repeat(100);
+        let text = format!(
+            "- [resource 80%] viking://user/u/resources/filesift/a/b.md tags=[\"folder=x/y\"]\n    {long}\n    第二行摘要\n"
+        );
+        let hits = parse_find_text(&text);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].summary.chars().count() <= SUMMARY_MAX_CHARS);
+        assert!(hits[0].summary.starts_with('折'));
+    }
+
+    #[test]
+    fn parse_find_text_v059_uri_fallback_folder() {
+        // 无 folder 标签的条目 → URI 路径还原目录（user 主目录形态）。
+        let text = "- [resource 70%] viking://user/u/resources/filesift/10-项目/FileSift/notes.md tags=[\"filesift=1\"]\n    摘要。\n";
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].folder, "10-项目/FileSift");
+        assert!((hits[0].score - 0.70).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parse_find_text_v059_entry_without_folder_skipped() {
+        // 无目录信息的条目被跳过，其摘要行不污染前一条目。
+        let text = "- [resource 90%] viking://user/u/resources/filesift/a/b.md tags=[\"folder=x/y\"]\n    第一条摘要。\n- [resource 60%] some://other/place.md tags=[\"filesift=1\"]\n    游离摘要。\n";
+        let hits = parse_find_text(text);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].summary, "第一条摘要。");
     }
 
     #[test]
