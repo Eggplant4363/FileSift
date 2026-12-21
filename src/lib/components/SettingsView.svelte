@@ -251,7 +251,14 @@
 		<section class="card">
 			<h3>分类类目</h3>
 			<CategoryEditor categories={draft.categories} />
-			<p class="hint">默认采用 PARA 结构（项目/知识/资料/归档）。大模型只会把文件归档到这棵类目树中。</p>
+			{#if draft.categories.length === 0}
+				<p class="hint">
+					类目树为空：已启用自由目录模式——归档目录由 OpenViking 检索经验优先决定
+					（沿用相似文件所在目录），无相似参考时由大模型提议新目录；新目录直接在库根下创建，不写回类目树。
+				</p>
+			{:else}
+				<p class="hint">默认采用 PARA 结构（项目/知识/资料/归档）。大模型只会把文件归档到这棵类目树中。</p>
+			{/if}
 		</section>
 
 		<section class="card">

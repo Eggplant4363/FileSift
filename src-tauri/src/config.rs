@@ -456,6 +456,14 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// 类目树允许留空：自由目录模式（v0.2.4）下保存校验不拦截。
+    #[test]
+    fn validate_allows_empty_category_tree() {
+        let mut cfg = AppConfig::default();
+        cfg.categories = Vec::new();
+        assert!(validate(&cfg).is_ok());
+    }
+
     #[test]
     fn m7_toggles_defaults_and_roundtrip() {
         // 默认值：允许新建类目、不扫描已有文件。

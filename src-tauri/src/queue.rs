@@ -302,6 +302,8 @@ fn classify_and_file(
             if let Some(folder) = experience_folder.as_deref() {
                 result.category = folder.to_string();
             }
+            // 自由目录模式（v0.2.4）：类目树为空，新目录不写回类目配置。
+            let free_mode = cfg.categories.is_empty();
             let fields = ClassifyFields {
                 category: &result.category,
                 tags: &result.tags,
@@ -347,8 +349,13 @@ fn classify_and_file(
                             );
                         }
                     } else if is_new_category {
-                        // 模型建议的新类目：先建类（持久化 + 活动日志）。
-                        ensure_new_category(cfg, config_path, &result.category, "管线");
+                        if free_mode {
+                            // 自由目录模式：不写类目配置，目录由归档在库根下直接创建。
+                            activity::record("info", "管线", &format!("新建目录: {}", result.category));
+                        } else {
+                            // 模型建议的新类目：先建类（持久化 + 活动日志）。
+                            ensure_new_category(cfg, config_path, &result.category, "管线");
+                        }
                     }
                     match archive(store, cfg, id, source_path, file_name, ext, &fields) {
                         Ok(dest) => ov_index(cfg, file_name, &dest, &result.category, &result.tags),
@@ -939,6 +946,100 @@ mod tests {
         let rec = store.get(id).unwrap().unwrap();
         assert_eq!(rec.status, STATUS_REVIEW);
         assert!(file.exists());
+    }
+
+    /// 自由目录模式（类目树留空）：模型建议目录直接建目录归档，不写类目配置。
+    #[test]
+    fn free_mode_new_folder_archived_without_config_write() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (endpoint, h) = mock_model_server(&chat_response(
+            r#"{"category": "量子计算笔记", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = endpoint;
+        cfg.model.auto_create_categories = true;
+        cfg.categories = Vec::new();
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        let req = h.join().unwrap();
+        // 提示词进入自由目录模式分支（无类目树、经验优先）。
+        assert!(req.contains("未设置类目树"));
+        // 文件归档到库根下新目录，类目配置保持为空。
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "量子计算笔记");
+        assert!(!file.exists());
+        assert!(lib.path().join("量子计算笔记").join("report.txt").exists());
+        assert!(cfg.categories.is_empty());
+    }
+
+    /// 自由目录模式 + 自动新建目录关闭：建议目录进审核队列，文件留在收件箱。
+    #[test]
+    fn free_mode_auto_create_off_goes_review() {
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        let (endpoint, h) = mock_model_server(&chat_response(
+            r#"{"category": "量子计算笔记", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = endpoint;
+        cfg.model.auto_create_categories = false;
+        cfg.categories = Vec::new();
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+            None,
+        );
+        h.join().unwrap();
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_REVIEW);
+        assert_eq!(rec.category, "量子计算笔记");
+        assert!(file.exists());
+        assert!(cfg.categories.is_empty());
     }
 
     /// mock OpenViking 服务器：/mcp 响应 find（find_ok 控制成败、find_score 控制得分）

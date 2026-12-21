@@ -68,6 +68,8 @@ fn render_recursive(nodes: &[Category], depth: usize, out: &mut String) {
 /// 注入）；None 表示不注入。
 /// `experience_folder` 为经验直投目录（v0.2.2）：Some 时提示词以归档目录
 /// 指令替代类目树，category 必须输出该目录（管线解析后硬覆盖）。
+/// 类目树为空（用户未设置分类目录）且非经验直投时进入自由目录模式
+/// （v0.2.4）：不展示类目树，归档目录由库内相似文件经验优先决定。
 pub fn build_prompt(
     input: &ClassifyInput,
     allow_new_categories: bool,
@@ -82,6 +84,11 @@ pub fn build_prompt(
         p.push_str(&format!("本文件将根据库内相似文件的经验直接归档到目录：{folder}\n"));
         p.push_str("category 字段必须输出该目录路径（不要输出其他类目，也不要建议新类目）。\n");
         p.push_str("你仍需要给出符合命名规范的重命名建议、标签、一句话摘要、置信度与理由。\n\n");
+    } else if input.categories.is_empty() {
+        // 自由目录模式（v0.2.4）：未设置类目树，目录由库内经验优先、模型命名补位。
+        p.push_str("## 归档目录（未设置类目树）\n");
+        p.push_str("用户未设置分类目录，归档目录由你决定：优先沿用下方「库内相似文件」所在的目录；没有可参考的相似文件时，提议一个简洁的新目录名。\n");
+        p.push_str("目录最多两级、用 / 连接，每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符。\n\n");
     } else {
         p.push_str("## 类目树\n");
         if allow_new_categories {
@@ -124,7 +131,9 @@ pub fn build_prompt(
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
     p.push_str("{\"category\": \"类目完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
     p.push_str("要求：\n");
-    if allow_new_categories {
+    if experience_folder.is_none() && input.categories.is_empty() {
+        p.push_str("1. category 输出「归档目录」说明中确定的目录路径。\n");
+    } else if allow_new_categories {
         p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
     } else {
         p.push_str("1. category 只能使用类目树中真实存在的路径，不要建议新路径；确实没有合适类目时，选择语义最接近的类目并把 confidence 给低（如 0.5），reason 说明现有类目都不合适。\n");
@@ -469,6 +478,34 @@ mod tests {
     fn build_prompt_handles_missing_excerpt() {
         let p = build_prompt(&input(None), true, None, None);
         assert!(p.contains("未提取到文本内容"));
+    }
+
+    /// 自由目录模式输入：类目树为空。
+    fn input_free(excerpt: Option<&'static str>) -> ClassifyInput<'static> {
+        ClassifyInput {
+            file_name: "报告.txt",
+            ext: "txt",
+            size: 1234,
+            source_inbox: r"C:\Inbox",
+            excerpt,
+            categories: Box::leak(Vec::<crate::config::Category>::new().into_boxed_slice()),
+        }
+    }
+
+    #[test]
+    fn build_prompt_free_mode_when_tree_empty() {
+        let p = build_prompt(&input_free(Some("量子计算综述内容")), true, None, None);
+        assert!(p.contains("未设置类目树"));
+        assert!(p.contains("优先沿用下方「库内相似文件」所在的目录"));
+        assert!(!p.contains("## 类目树"));
+        assert!(p.contains("category 输出「归档目录」说明中确定的目录路径"));
+    }
+
+    #[test]
+    fn build_prompt_experience_folder_wins_over_free_mode() {
+        let p = build_prompt(&input_free(Some("内容")), true, None, Some("量子物理"));
+        assert!(p.contains("库内经验决定"));
+        assert!(!p.contains("未设置类目树"));
     }
 
     #[test]

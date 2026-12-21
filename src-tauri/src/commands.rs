@@ -88,9 +88,28 @@ pub fn list_review_queue(
     pipeline.store.list_by_status(STATUS_REVIEW, limit.unwrap_or(50))
 }
 
+/// 审核采纳时的目录决策（纯函数，便于测试）。
+///
+/// 返回（目的目录、是否新建、是否写类目配置）：目录已在类目树中原样使用；
+/// 否则 sanitize 校验后新建。自由目录模式（类目树为空）新建目录不写配置，
+/// 由归档在库根下直接创建。
+fn resolve_review_folder(
+    categories: &[config::Category],
+    wanted: &str,
+) -> Result<(String, bool, bool), String> {
+    if config::category_exists(categories, wanted) {
+        return Ok((wanted.to_string(), false, false));
+    }
+    let sanitized = config::sanitize_category_path(wanted).ok_or_else(|| {
+        format!("类目路径不合法（最多两级，不含 \\ / : * ? \" < > |）: {wanted}")
+    })?;
+    Ok((sanitized, true, !categories.is_empty()))
+}
+
 /// 采纳审核建议：按台账中的建议归档，可覆写类目与文件名。
 ///
-/// 类目不存在时视为模型的新类目建议：sanitize 校验后创建、持久化并热更新工作线程。
+/// 类目不存在时视为模型的新类目建议：sanitize 校验后创建；类目树模式
+/// 持久化并热更新工作线程，自由目录模式（树为空）只建磁盘目录。
 #[tauri::command]
 pub fn approve_review(
     app: tauri::AppHandle,
@@ -110,36 +129,40 @@ pub fn approve_review(
     let wanted = category
         .filter(|c| !c.trim().is_empty())
         .unwrap_or(rec.category.clone());
-    let cfg = {
+    let (cfg, folder) = {
         let mut guard = pipeline
             .cfg
             .lock()
             .map_err(|e| format!("配置锁竞争: {e}"))?;
-        let mut new_cat: Option<String> = None;
-        if !config::category_exists(&guard.categories, &wanted) {
-            let sanitized = config::sanitize_category_path(&wanted).ok_or_else(|| {
-                format!("类目路径不合法（最多两级，不含 \\ / : * ? \" < > |）: {wanted}")
-            })?;
-            if config::ensure_category_path(&mut guard.categories, &sanitized) {
-                new_cat = Some(sanitized);
-            }
+        let (folder, created, persist) = resolve_review_folder(&guard.categories, &wanted)?;
+        if created && persist {
+            config::ensure_category_path(&mut guard.categories, &folder);
         }
         let snapshot = guard.clone();
-        if let Some(new_cat) = new_cat {
-            // 锁外持久化 + 热更新工作线程（新类目进入后续分类的提示词）。
-            config::save_cfg(&config::config_file_path(&app)?, &snapshot)?;
-            activity::record(
-                "info",
-                "审核",
-                &format!("新建类目: {new_cat}（审核采纳 {}）", rec.source_name),
-            );
-            let _ = pipeline
-                .tx_cmd
-                .send(PipelineCmd::Reconfigure(snapshot.clone()));
+        if created {
+            if persist {
+                // 锁外持久化 + 热更新工作线程（新类目进入后续分类的提示词）。
+                config::save_cfg(&config::config_file_path(&app)?, &snapshot)?;
+                activity::record(
+                    "info",
+                    "审核",
+                    &format!("新建类目: {folder}（审核采纳 {}）", rec.source_name),
+                );
+                let _ = pipeline
+                    .tx_cmd
+                    .send(PipelineCmd::Reconfigure(snapshot.clone()));
+            } else {
+                // 自由目录模式：不写类目配置，目录由归档在库根下直接创建。
+                activity::record(
+                    "info",
+                    "审核",
+                    &format!("新建目录: {folder}（审核采纳 {}）", rec.source_name),
+                );
+            }
         }
-        snapshot
+        (snapshot, folder)
     };
-    let category = wanted;
+    let category = folder;
     let dest_dir = queue::category_dir(&cfg.library_root, &category)?;
     let target = filer::resolve_target_name(
         new_name.as_deref().or(rec.new_name.as_deref()),
@@ -412,7 +435,38 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{list_folder, normalize_tags, read_text_preview};
+    use crate::config::AppConfig;
+
+    use super::{list_folder, normalize_tags, read_text_preview, resolve_review_folder};
+
+    #[test]
+    fn resolve_review_folder_tree_mode_new_persists() {
+        let tree = AppConfig::default().categories;
+        let (folder, created, persist) =
+            resolve_review_folder(&tree, "20-知识/量子计算").unwrap();
+        assert_eq!(folder, "20-知识/量子计算");
+        assert!(created && persist);
+    }
+
+    #[test]
+    fn resolve_review_folder_existing_path_no_write() {
+        let tree = AppConfig::default().categories;
+        let (folder, created, persist) = resolve_review_folder(&tree, "20-知识").unwrap();
+        assert_eq!(folder, "20-知识");
+        assert!(!created && !persist);
+    }
+
+    #[test]
+    fn resolve_review_folder_free_mode_no_persist() {
+        let (folder, created, persist) = resolve_review_folder(&[], "量子计算笔记").unwrap();
+        assert_eq!(folder, "量子计算笔记");
+        assert!(created && !persist);
+    }
+
+    #[test]
+    fn resolve_review_folder_invalid_path_errors() {
+        assert!(resolve_review_folder(&[], "一级/二级/三级").is_err());
+    }
 
     fn dir_str(dir: &TempDir) -> String {
         dir.path().to_string_lossy().into_owned()
