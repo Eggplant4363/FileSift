@@ -1,6 +1,6 @@
 [package]
 name = "filesift"
-version = "0.2.4"
+version = "0.2.5"
 description = "大模型驱动的文件分类归档助手"
 authors = ["orris"]
 edition = "2024"
@@ -37,6 +37,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 # 内容提取：Office（OOXML = ZIP+XML）与 PDF。
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.7"
+# 审核队列删除文件：移入回收站（可恢复）。
+trash = "5"
 
 [dev-dependencies]
 tempfile = "3"

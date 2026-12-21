@@ -14,7 +14,7 @@ use crate::config::{self, AppConfig};
 use crate::filer;
 use crate::libindex;
 use crate::queue;
-use crate::store::{ClassifyFields, LedgerRecord, STATUS_ARCHIVED, STATUS_REVIEW};
+use crate::store::{ClassifyFields, LedgerRecord, STATUS_ARCHIVED, STATUS_REVIEW, Store};
 use crate::watcher::PipelineCmd;
 use crate::Pipeline;
 
@@ -229,6 +229,31 @@ pub fn reject_review(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<()
     Ok(())
 }
 
+/// 审核删除文件（纯逻辑，便于测试）：收件箱文件移入回收站，台账标记已删除。
+/// 返回文件名（活动日志归属用）。文件已不存在（用户手动删过）时仅更新台账。
+fn delete_review_record(store: &Store, id: i64) -> Result<String, String> {
+    let rec = store
+        .get(id)?
+        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
+    if rec.status != STATUS_REVIEW {
+        return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
+    }
+    let path = Path::new(&rec.source_path);
+    if path.exists() {
+        trash::delete(path).map_err(|e| format!("移入回收站失败: {e}"))?;
+    }
+    store.mark_deleted(id)?;
+    Ok(rec.source_name)
+}
+
+/// 审核删除文件：移入回收站（可恢复），台账标记已删除。
+#[tauri::command]
+pub fn delete_review(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<(), String> {
+    let name = delete_review_record(&pipeline.store, id)?;
+    activity::record("info", "审核", &format!("删除文件（回收站）: {name}"));
+    Ok(())
+}
+
 /// 撤销归档：把文件从库移回原路径。
 #[tauri::command]
 pub fn undo_archive(pipeline: tauri::State<'_, Pipeline>, id: i64) -> Result<String, String> {
@@ -438,6 +463,48 @@ mod tests {
     use crate::config::AppConfig;
 
     use super::{list_folder, normalize_tags, read_text_preview, resolve_review_folder};
+
+    use super::delete_review_record;
+    use crate::store::{ClassifyFields, STATUS_DELETED};
+
+    #[test]
+    fn delete_review_record_moves_file_to_recycle_bin() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("junk.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(&file.to_string_lossy(), &dir.path().to_string_lossy(), "h", "txt", 1)
+            .unwrap()
+            .unwrap();
+        store
+            .mark_review(
+                id,
+                &ClassifyFields {
+                    category: "c",
+                    tags: &[],
+                    new_name: None,
+                    summary: "",
+                    confidence: 0.5,
+                    reason: "",
+                },
+            )
+            .unwrap();
+        assert_eq!(delete_review_record(&store, id).unwrap(), "junk.txt");
+        assert!(!file.exists());
+        assert_eq!(store.get(id).unwrap().unwrap().status, STATUS_DELETED);
+    }
+
+    #[test]
+    fn delete_review_record_rejects_non_review() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(r"D:\inbox\a.txt", r"D:\inbox", "h", "txt", 1)
+            .unwrap()
+            .unwrap();
+        // queued 状态不在审核队列，不可删除。
+        assert!(delete_review_record(&store, id).is_err());
+    }
 
     #[test]
     fn resolve_review_folder_tree_mode_new_persists() {

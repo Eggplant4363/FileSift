@@ -62,17 +62,15 @@ fn render_recursive(nodes: &[Category], depth: usize, out: &mut String) {
 
 /// 构建分类提示词（纯函数，便于测试）。
 ///
-/// `allow_new_categories` 为 false 时（设置「自动新建类目」关闭），提示词
-/// 限定只能从现有类目选择，并引导低置信输出（转审核队列）。
 /// `similar` 为 OpenViking 相似文件检索结果的格式化块（v0.2 语义检索
 /// 注入）；None 表示不注入。
 /// `experience_folder` 为经验直投目录（v0.2.2）：Some 时提示词以归档目录
 /// 指令替代类目树，category 必须输出该目录（管线解析后硬覆盖）。
 /// 类目树为空（用户未设置分类目录）且非经验直投时进入自由目录模式
 /// （v0.2.4）：不展示类目树，归档目录由库内相似文件经验优先决定。
+/// 模型建议的新目录一律进审核队列（v0.2.5）：用户采纳后才创建目录并归档。
 pub fn build_prompt(
     input: &ClassifyInput,
-    allow_new_categories: bool,
     similar: Option<&str>,
     experience_folder: Option<&str>,
 ) -> String {
@@ -91,12 +89,8 @@ pub fn build_prompt(
         p.push_str("目录最多两级、用 / 连接，每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符。\n\n");
     } else {
         p.push_str("## 类目树\n");
-        if allow_new_categories {
-            p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
-            p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
-        } else {
-            p.push_str("category 只能从下面的类目树中真实存在的路径中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。不要建议新类目。\n");
-        }
+        p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
+        p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
         p.push_str(&render_categories(input.categories));
         p.push_str("\n");
     }
@@ -133,10 +127,8 @@ pub fn build_prompt(
     p.push_str("要求：\n");
     if experience_folder.is_none() && input.categories.is_empty() {
         p.push_str("1. category 输出「归档目录」说明中确定的目录路径。\n");
-    } else if allow_new_categories {
-        p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
     } else {
-        p.push_str("1. category 只能使用类目树中真实存在的路径，不要建议新路径；确实没有合适类目时，选择语义最接近的类目并把 confidence 给低（如 0.5），reason 说明现有类目都不合适。\n");
+        p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
     }
     p.push_str("2. tags 给 2-5 个简洁的中文标签。\n");
     p.push_str("3. confidence 是 0 到 1 之间的小数，表示你的确定程度。\n");
@@ -269,7 +261,6 @@ pub fn classify(
 ) -> Result<ClassifyResult, String> {
     let prompt = build_prompt(
         input,
-        model.auto_create_categories,
         similar,
         experience_folder,
     );
@@ -464,7 +455,7 @@ mod tests {
 
     #[test]
     fn build_prompt_contains_key_parts() {
-        let p = build_prompt(&input(Some("量子计算综述内容")), true, None, None);
+        let p = build_prompt(&input(Some("量子计算综述内容")), None, None);
         assert!(p.contains("10-项目"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
@@ -476,7 +467,7 @@ mod tests {
 
     #[test]
     fn build_prompt_handles_missing_excerpt() {
-        let p = build_prompt(&input(None), true, None, None);
+        let p = build_prompt(&input(None), None, None);
         assert!(p.contains("未提取到文本内容"));
     }
 
@@ -494,7 +485,7 @@ mod tests {
 
     #[test]
     fn build_prompt_free_mode_when_tree_empty() {
-        let p = build_prompt(&input_free(Some("量子计算综述内容")), true, None, None);
+        let p = build_prompt(&input_free(Some("量子计算综述内容")), None, None);
         assert!(p.contains("未设置类目树"));
         assert!(p.contains("优先沿用下方「库内相似文件」所在的目录"));
         assert!(!p.contains("## 类目树"));
@@ -503,7 +494,7 @@ mod tests {
 
     #[test]
     fn build_prompt_experience_folder_wins_over_free_mode() {
-        let p = build_prompt(&input_free(Some("内容")), true, None, Some("量子物理"));
+        let p = build_prompt(&input_free(Some("内容")), None, Some("量子物理"));
         assert!(p.contains("库内经验决定"));
         assert!(!p.contains("未设置类目树"));
     }
@@ -600,7 +591,6 @@ mod tests {
             api_key: String::new(),
             auto_threshold: 0.85,
             max_batch: 5,
-            auto_create_categories: true,
         };
         let err = classify(&model, &input(Some("内容")), None, None).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");
@@ -637,14 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn build_prompt_allows_new_categories() {
-        let p = build_prompt(&input(Some("内容")), true, None, None);
-        assert!(p.contains("可以建议一个新类目"));
-        assert!(p.contains("最多两级"));
-        assert!(!p.contains("category 必须是上面类目树中真实存在的路径"));
-    }
-
-    #[test]
     fn test_model_unreachable_errors() {
         let err = test_model("http://127.0.0.1:9", "test", "").unwrap_err();
         assert!(err.contains("无法连接模型服务"), "unexpected: {err}");
@@ -652,20 +634,18 @@ mod tests {
         assert!(test_model("  ", "test", "").is_err());
     }
     #[test]
-    fn prompt_gates_new_category_suggestion() {
-        let input = input(Some("内容"));
-        let on = build_prompt(&input, true, None, None);
-        assert!(on.contains("可以建议一个新类目"));
-        let off = build_prompt(&input, false, None, None);
-        assert!(!off.contains("可以建议一个新类目"));
-        assert!(off.contains("不要建议新类目"));
-        assert!(off.contains("不要建议新路径"));
-        assert!(off.contains("confidence 给低"));
+    fn prompt_always_allows_new_category_suggestion() {
+        // v0.2.5 起新目录一律进审核：提示词不再有自动新建开关分支，统一允许建议新类目。
+        let p = build_prompt(&input(Some("内容")), None, None);
+        assert!(p.contains("可以建议一个新类目"));
+        assert!(p.contains("最多两级"));
+        assert!(!p.contains("不要建议新类目"));
     }
+
     #[test]
     fn build_prompt_includes_similar_block() {
         let block = "## 库内相似文件（OpenViking 语义检索）\n- 20-知识/技术文章 | 0.87 | 综述\n归类时参考相似文件的类目保持一致。\n";
-        let with = build_prompt(&input(Some("内容")), true, Some(block), None);
+        let with = build_prompt(&input(Some("内容")), Some(block), None);
         assert!(with.contains("库内相似文件"));
         assert!(with.contains("20-知识/技术文章"));
         // 块位于内容摘要与输出要求之间。
@@ -674,14 +654,14 @@ mod tests {
         let output_pos = with.find("输出要求").unwrap();
         assert!(excerpt_pos < block_pos && block_pos < output_pos);
         // 不注入时无块。
-        let without = build_prompt(&input(Some("内容")), true, None, None);
+        let without = build_prompt(&input(Some("内容")), None, None);
         assert!(!without.contains("库内相似文件"));
     }
 
     #[test]
     fn build_prompt_experience_folder_forces_category() {
         // 经验直投：类目树被归档目录指令替代，category 必须输出经验目录。
-        let p = build_prompt(&input(Some("内容")), true, None, Some("20-知识/技术文章"));
+        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"));
         assert!(p.contains("归档目录（库内经验决定）"));
         assert!(p.contains("直接归档到目录：20-知识/技术文章"));
         assert!(p.contains("category 字段必须输出该目录路径"));
@@ -691,7 +671,7 @@ mod tests {
         // 命名规范仍在。
         assert!(p.contains("## 命名规范"));
         // 无经验时类目树照旧。
-        let plain = build_prompt(&input(Some("内容")), true, None, None);
+        let plain = build_prompt(&input(Some("内容")), None, None);
         assert!(plain.contains("## 类目树"));
         assert!(!plain.contains("归档目录（库内经验决定）"));
     }

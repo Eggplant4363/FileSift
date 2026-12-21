@@ -26,8 +26,6 @@ export interface ModelConfig {
 	api_key?: string;
 	auto_threshold: number;
 	max_batch: number;
-	/** 允许大模型自动创建新类目（关闭时新类目建议进审核队列）。 */
-	auto_create_categories: boolean;
 }
 
 /** 模型连通性测试结果（设置页「测试连接」）。 */

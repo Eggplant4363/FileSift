@@ -313,13 +313,9 @@
 				<label class="label" for="max-batch">批量处理上限</label>
 				<input id="max-batch" type="number" min="1" max="20" bind:value={draft.model.max_batch} />
 			</div>
-			<div class="row">
-				<label class="label" for="auto-create-cats">自动新建类目</label>
-				<input id="auto-create-cats" type="checkbox" bind:checked={draft.model.auto_create_categories} />
-			</div>
 			<p class="hint">
-				置信度不低于阈值的文件自动归档，其余进入审核队列人工确认。开启「自动新建类目」时，大模型
-				建议的新类目在高置信下自动创建并持久化；关闭则新类目建议一律进审核队列由你决定。API
+				置信度不低于阈值的文件自动归档；模型建议的新目录与低置信结果一律进入审核队列人工确认
+				（新目录经采纳后才创建；审核时也可删除文件或自定义目录）。API
 				密钥只存入 Windows 凭据管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。
 			</p>
 		</section>

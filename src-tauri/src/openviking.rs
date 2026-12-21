@@ -37,7 +37,7 @@ const SUMMARY_MAX_CHARS: usize = 80;
 // ---------------------------------------------------------------------------
 
 /// MCP initialize 握手请求体（仅用于鉴权校验，不关心响应内容）。
-const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.4"}}}"#;
+const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"filesift","version":"0.2.5"}}}"#;
 
 /// /health 响应中的服务信息（宽容解析：字段缺失或非 JSON 不影响测试）。
 struct ServerInfo {

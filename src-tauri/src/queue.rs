@@ -92,7 +92,6 @@ pub fn process_item(
     item: &Detected,
     cfg: &mut AppConfig,
     store: &Store,
-    config_path: Option<&Path>,
 ) {
     let path = Path::new(&item.path);
     let name = path
@@ -192,35 +191,7 @@ pub fn process_item(
         meta.len() as i64,
         excerpt.as_deref(),
         &item.inbox,
-        config_path,
     );
-}
-
-/// 类目不存在时按新类目创建并持久化到配置文件（source 用于活动日志归属）。
-///
-/// 高置信路径由管线自动建类；审核采纳路径在 commands::approve_review 中同样处理。
-fn ensure_new_category(
-    cfg: &mut AppConfig,
-    config_path: Option<&Path>,
-    category: &str,
-    source: &str,
-) -> bool {
-    if config::category_exists(&cfg.categories, category) {
-        return false;
-    }
-    let Some(sanitized) = config::sanitize_category_path(category) else {
-        return false;
-    };
-    if !config::ensure_category_path(&mut cfg.categories, &sanitized) {
-        return false;
-    }
-    if let Some(path) = config_path {
-        if let Err(e) = config::save_cfg(path, cfg) {
-            log::warn!("新类目 {sanitized} 持久化失败: {e}");
-        }
-    }
-    activity::record("info", source, &format!("新建类目: {sanitized}"));
-    true
 }
 
 /// 分类归档：规则先行 → LLM 分类 → 置信度分流（自动归档 / 审核队列 / 等待模型）。
@@ -234,7 +205,6 @@ fn classify_and_file(
     size: i64,
     excerpt: Option<&str>,
     inbox: &str,
-    config_path: Option<&Path>,
 ) {
     // 库根未配置：归档无处可去，直接标记错误（省得白跑模型）。
     if cfg.library_root.trim().is_empty() {
@@ -302,8 +272,6 @@ fn classify_and_file(
             if let Some(folder) = experience_folder.as_deref() {
                 result.category = folder.to_string();
             }
-            // 自由目录模式（v0.2.4）：类目树为空，新目录不写回类目配置。
-            let free_mode = cfg.categories.is_empty();
             let fields = ClassifyFields {
                 category: &result.category,
                 tags: &result.tags,
@@ -314,16 +282,16 @@ fn classify_and_file(
             };
             if result.confidence >= cfg.model.auto_threshold {
                 let is_new_category = !config::category_exists(&cfg.categories, &result.category);
-                // 经验目录来自库内真实文件：不受「自动新建类目」限制，也不写入类目配置。
+                // 经验目录来自库内真实文件：直接归档，不受新目录审核限制，也不写入类目配置。
                 let from_experience = experience_folder.is_some();
-                if is_new_category && !from_experience && !cfg.model.auto_create_categories {
-                    // 自动新建类目已关闭：不建类，转审核队列由用户决定（文件留在收件箱）。
+                if is_new_category && !from_experience {
+                    // 新目录一律进审核（v0.2.5）：用户采纳后才创建目录并归档（文件留在收件箱）。
                     match store.mark_review(id, &fields) {
                         Ok(()) => activity::record(
-                            "warn",
+                            "info",
                             "审核",
                             &format!(
-                                "自动新建类目已关闭，进审核队列: {file_name} → {}（模型建议类目）",
+                                "新目录建议，进审核队列: {file_name} → {}（模型建议新目录）",
                                 result.category
                             ),
                         ),
@@ -335,7 +303,7 @@ fn classify_and_file(
                         }
                     }
                 } else {
-                    // 高置信 → 自动归档。
+                    // 高置信 → 自动归档（经验直投或已有类目）。
                     if from_experience {
                         // 经验目录是库内真实目录：不建类、不写配置，直接归档。
                         if let Some(score) = similar_hits.first().map(|h| h.score) {
@@ -347,14 +315,6 @@ fn classify_and_file(
                                     result.category, score
                                 ),
                             );
-                        }
-                    } else if is_new_category {
-                        if free_mode {
-                            // 自由目录模式：不写类目配置，目录由归档在库根下直接创建。
-                            activity::record("info", "管线", &format!("新建目录: {}", result.category));
-                        } else {
-                            // 模型建议的新类目：先建类（持久化 + 活动日志）。
-                            ensure_new_category(cfg, config_path, &result.category, "管线");
                         }
                     }
                     match archive(store, cfg, id, source_path, file_name, ext, &fields) {
@@ -525,7 +485,7 @@ fn archive(
 }
 
 /// 空闲重试：把 waiting_model 的文件重新走分类流程（已提取，不重复提取）。
-pub fn retry_waiting_model(store: &Store, cfg: &mut AppConfig, config_path: Option<&Path>) {
+pub fn retry_waiting_model(store: &Store, cfg: &mut AppConfig) {
     let ids = match store.list_waiting_model(MODEL_RETRY_BATCH) {
         Ok(ids) => ids,
         Err(e) => {
@@ -553,7 +513,6 @@ pub fn retry_waiting_model(store: &Store, cfg: &mut AppConfig, config_path: Opti
                     rec.size,
                     rec.excerpt.as_deref(),
                     &rec.inbox_path,
-                    config_path,
                 );
             }
             Ok(None) => {}
@@ -632,7 +591,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_ARCHIVED);
@@ -657,7 +616,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_WAITING_MODEL);
@@ -679,7 +638,7 @@ mod tests {
         let mut cfg = test_cfg(&root);
         cfg.library_root = "   ".to_string();
 
-        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_ERROR);
@@ -701,7 +660,7 @@ mod tests {
             ..Default::default()
         });
 
-        process_item(&detected(&path.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&path.to_string_lossy(), &root), &mut cfg, &store);
         assert_eq!(store.counts().unwrap().total, 0);
     }
 
@@ -716,7 +675,6 @@ mod tests {
             &detected(&dir.path().join("gone.txt").to_string_lossy(), &root),
             &mut cfg,
             &store,
-            None,
         );
         assert_eq!(store.counts().unwrap().total, 0);
     }
@@ -731,8 +689,8 @@ mod tests {
         let mut cfg = test_cfg(&root);
         let item = detected(&path.to_string_lossy(), &root);
 
-        process_item(&item, &mut cfg, &store, None);
-        process_item(&item, &mut cfg, &store, None);
+        process_item(&item, &mut cfg, &store);
+        process_item(&item, &mut cfg, &store);
         let counts = store.counts().unwrap();
         assert_eq!(counts.total, 1);
         assert_eq!(counts.waiting_model, 1);
@@ -748,8 +706,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&root);
 
-        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store, None);
-        retry_waiting_model(&store, &mut cfg, None);
+        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store);
+        retry_waiting_model(&store, &mut cfg);
 
         let rec = store.recent(1).unwrap().remove(0);
         assert_eq!(rec.status, STATUS_WAITING_MODEL);
@@ -768,19 +726,19 @@ mod tests {
         // 1) 规则命中 → archived。
         let exe = dir.path().join("tool.exe");
         std::fs::write(&exe, b"MZ").unwrap();
-        process_item(&detected(&exe.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&exe.to_string_lossy(), &root), &mut cfg, &store);
 
         // 2) 库根为空 → error。
         let mut bad_cfg = cfg.clone();
         bad_cfg.library_root = String::new();
         let txt = dir.path().join("x.txt");
         std::fs::write(&txt, "x").unwrap();
-        process_item(&detected(&txt.to_string_lossy(), &root), &mut bad_cfg, &store, None);
+        process_item(&detected(&txt.to_string_lossy(), &root), &mut bad_cfg, &store);
 
         // 3) 模型离线 → waiting_model。
         let txt2 = dir.path().join("y.txt");
         std::fs::write(&txt2, "y").unwrap();
-        process_item(&detected(&txt2.to_string_lossy(), &root), &mut cfg, &store, None);
+        process_item(&detected(&txt2.to_string_lossy(), &root), &mut cfg, &store);
 
         let counts = store.counts().unwrap();
         assert_eq!(counts.archived, 1);
@@ -862,8 +820,9 @@ mod tests {
         )
     }
 
+    /// 新目录一律进审核（v0.2.5）：高置信也不自动建类，文件留在收件箱等用户采纳。
     #[test]
-    fn auto_create_on_new_category_archived_and_created() {
+    fn new_category_goes_review_even_high_confidence() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -873,7 +832,6 @@ mod tests {
         ));
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = endpoint;
-        cfg.model.auto_create_categories = true;
         let store = Store::open_in_memory().unwrap();
         let id = store
             .insert_new(
@@ -895,50 +853,6 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
-        );
-        h.join().unwrap();
-        // 新类目已创建，文件已归档移出收件箱。
-        assert!(config::category_exists(&cfg.categories, "20-知识/量子计算"));
-        let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_ARCHIVED);
-        assert!(!file.exists());
-    }
-
-    #[test]
-    fn auto_create_off_new_category_goes_review() {
-        let lib = TempDir::new().unwrap();
-        let inbox_dir = TempDir::new().unwrap();
-        let file = inbox_dir.path().join("report.txt");
-        std::fs::write(&file, "量子计算综述内容").unwrap();
-        let (endpoint, h) = mock_model_server(&chat_response(
-            r#"{"category": "20-知识/量子计算", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
-        ));
-        let mut cfg = test_cfg(&lib.path().to_string_lossy());
-        cfg.model.endpoint = endpoint;
-        cfg.model.auto_create_categories = false;
-        let store = Store::open_in_memory().unwrap();
-        let id = store
-            .insert_new(
-                &file.to_string_lossy(),
-                &inbox_dir.path().to_string_lossy(),
-                "h",
-                "txt",
-                10,
-            )
-            .unwrap()
-            .unwrap();
-        classify_and_file(
-            &store,
-            &mut cfg,
-            id,
-            &file.to_string_lossy(),
-            "report.txt",
-            "txt",
-            10,
-            Some("量子计算综述内容"),
-            &inbox_dir.path().to_string_lossy(),
-            None,
         );
         h.join().unwrap();
         // 类目未创建，文件进审核队列并留在收件箱。
@@ -948,9 +862,9 @@ mod tests {
         assert!(file.exists());
     }
 
-    /// 自由目录模式（类目树留空）：模型建议目录直接建目录归档，不写类目配置。
+    /// 自由目录模式（类目树留空）：模型建议的新目录进审核队列，不写类目配置，文件留在收件箱。
     #[test]
-    fn free_mode_new_folder_archived_without_config_write() {
+    fn free_mode_new_folder_goes_review_without_config_write() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -960,7 +874,6 @@ mod tests {
         ));
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = endpoint;
-        cfg.model.auto_create_categories = true;
         cfg.categories = Vec::new();
         let store = Store::open_in_memory().unwrap();
         let id = store
@@ -983,35 +896,36 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
         let req = h.join().unwrap();
         // 提示词进入自由目录模式分支（无类目树、经验优先）。
         assert!(req.contains("未设置类目树"));
-        // 文件归档到库根下新目录，类目配置保持为空。
+        // 新目录进审核队列：文件留在收件箱、库根未建目录、类目配置保持为空。
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.status, STATUS_REVIEW);
         assert_eq!(rec.category, "量子计算笔记");
-        assert!(!file.exists());
-        assert!(lib.path().join("量子计算笔记").join("report.txt").exists());
+        assert!(file.exists());
+        assert!(!lib.path().join("量子计算笔记").exists());
         assert!(cfg.categories.is_empty());
     }
 
-    /// 自由目录模式 + 自动新建目录关闭：建议目录进审核队列，文件留在收件箱。
+    /// 自由目录模式 + 经验直投：相似命中 ≥0.5 硬覆盖目录，直接归档不进审核。
     #[test]
-    fn free_mode_auto_create_off_goes_review() {
+    fn free_mode_experience_direct_archive() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
         std::fs::write(&file, "量子计算综述内容").unwrap();
-        let (endpoint, h) = mock_model_server(&chat_response(
-            r#"{"category": "量子计算笔记", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "量子计算笔记", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.9, "reason": "学术综述"}"#,
         ));
-        let mut cfg = test_cfg(&lib.path().to_string_lossy());
-        cfg.model.endpoint = endpoint;
-        cfg.model.auto_create_categories = false;
-        cfg.categories = Vec::new();
+        let (ov_base, ov_h) = mock_ov_server(true, 0.87, 3);
         let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.categories = Vec::new();
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
         let id = store
             .insert_new(
                 &file.to_string_lossy(),
@@ -1032,14 +946,22 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
-        h.join().unwrap();
+        model_h.join().unwrap();
+        let (mcp_calls, uploads) = ov_h.join().unwrap();
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_REVIEW);
-        assert_eq!(rec.category, "量子计算笔记");
-        assert!(file.exists());
+        // 经验目录硬覆盖模型类目，直接归档（不进审核），类目配置保持为空。
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "20-知识/技术文章");
+        assert!(lib
+            .path()
+            .join("20-知识")
+            .join("技术文章")
+            .join("report.txt")
+            .exists());
         assert!(cfg.categories.is_empty());
+        assert_eq!(mcp_calls, 2);
+        assert_eq!(uploads, 1);
     }
 
     /// mock OpenViking 服务器：/mcp 响应 find（find_ok 控制成败、find_score 控制得分）
@@ -1158,7 +1080,6 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
         let model_request = model_h.join().unwrap();
         let (mcp_calls, uploads) = ov_h.join().unwrap();
@@ -1211,7 +1132,6 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
         let model_request = model_h.join().unwrap();
         let (mcp_calls, uploads) = ov_h.join().unwrap();
@@ -1289,7 +1209,6 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
         let model_request = model_h.join().unwrap();
         let (mcp_calls, uploads) = ov_h.join().unwrap();
@@ -1310,7 +1229,7 @@ mod tests {
         );
         assert_eq!(mcp_calls, 2);
         assert_eq!(uploads, 1);
-        // 模型的类目未被创建（覆盖生效；经验直投不受自动新建类目配置影响）。
+        // 模型的类目未被创建（覆盖生效；经验直投直接归档）。
         assert!(!crate::config::category_exists(&cfg.categories, "10-项目/别的类目"));
     }
 
@@ -1350,7 +1269,6 @@ mod tests {
             10,
             Some("量子计算综述内容"),
             &inbox_dir.path().to_string_lossy(),
-            None,
         );
         let model_request = model_h.join().unwrap();
         ov_h.join().unwrap();

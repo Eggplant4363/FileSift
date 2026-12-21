@@ -26,6 +26,8 @@ pub const STATUS_ARCHIVED: &str = "archived";
 pub const STATUS_UNDONE: &str = "undone";
 /// 用户选择留在收件箱（不移动）。
 pub const STATUS_KEPT: &str = "kept";
+/// 用户在审核中删除文件（已移入回收站）。
+pub const STATUS_DELETED: &str = "deleted";
 /// 处理出错。
 pub const STATUS_ERROR: &str = "error";
 
@@ -435,6 +437,17 @@ impl Store {
         Ok(())
     }
 
+    /// 用户在审核中删除文件（回收站操作由调用方完成），台账标记已删除。
+    pub fn mark_deleted(&self, id: i64) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE files SET status = ?2, updated_ms = ?3 WHERE id = ?1",
+            params![id, STATUS_DELETED, now_ms()],
+        )
+        .map_err(|e| format!("台账更新失败: {e}"))?;
+        Ok(())
+    }
+
     /// 按 id 读取单条记录。
     pub fn get(&self, id: i64) -> Result<Option<LedgerRecord>, String> {
         let conn = self.lock()?;
@@ -760,6 +773,18 @@ mod tests {
         assert_eq!(counts.review, 0);
         assert_eq!(store.get(id1).unwrap().unwrap().status, STATUS_UNDONE);
         assert_eq!(store.get(id2).unwrap().unwrap().status, STATUS_KEPT);
+    }
+
+    #[test]
+    fn deleted_transition() {
+        let store = sample_store();
+        let id = store
+            .insert_new(r"D:\inbox\c.txt", r"D:\inbox", "h3", "txt", 3)
+            .unwrap()
+            .unwrap();
+        store.mark_review(id, &fields()).unwrap();
+        store.mark_deleted(id).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().status, STATUS_DELETED);
     }
 
     #[test]

@@ -25,8 +25,7 @@ function fakeConfig(): AppConfig {
 			endpoint: "http://127.0.0.1:8080",
 			model: "Qwen4-35B-A3B",
 			auto_threshold: 0.85,
-			max_batch: 5,
-			auto_create_categories: true
+			max_batch: 5
 		},
 		openviking: { base_url: "http://10.10.1.8:1933", assist_classification: true },
 		scan_existing: false

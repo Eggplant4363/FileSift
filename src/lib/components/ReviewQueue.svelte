@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from "svelte";
 	import {
 		approveReview,
+		deleteReview,
 		getRecentRecords,
 		listReviewQueue,
 		rejectReview,
@@ -104,6 +105,13 @@
 		await runAction(r.id, () => rejectReview(r.id));
 	}
 
+	/** 删除卡片：收件箱文件移入回收站（二次确认），台账标记已删除。 */
+	async function deleteCard(r: LedgerRecord) {
+		if (busyId !== null) return;
+		if (!confirm(`确定删除「${r.source_name}」？文件将移入回收站，可从回收站恢复。`)) return;
+		await runAction(r.id, () => deleteReview(r.id));
+	}
+
 	/** 批量采纳：队列中全部卡片按建议值一键归档（可在台账中逐条撤销）。 */
 	async function approveAll() {
 		if (busyId !== null || cards.length === 0) return;
@@ -140,7 +148,8 @@
 	}
 
 	// 键盘驱动（DESIGN 5.2）：Enter 采纳当前卡片（队列第一张），Esc 留在收件箱。
-	// 标签输入框内 Enter = 添加标签；其他输入框内 Esc = 取消焦点。
+	// Delete 删除当前卡片（移入回收站）；标签输入框内 Enter = 添加标签；
+	// 其他输入框内 Esc = 取消焦点、Delete 不触发删除。
 	function onKeydown(e: KeyboardEvent) {
 		if (app.view !== "review" || cards.length === 0 || busyId !== null) return;
 		const target = e.target as HTMLElement | null;
@@ -156,6 +165,16 @@
 			}
 			e.preventDefault();
 			void keepCard(current);
+		} else if (e.key === "Delete") {
+			if (
+				target instanceof HTMLInputElement ||
+				target instanceof HTMLTextAreaElement ||
+				target instanceof HTMLSelectElement
+			) {
+				return;
+			}
+			e.preventDefault();
+			void deleteCard(current);
 		}
 	}
 
@@ -176,6 +195,8 @@
 				return { label: "已撤销", cls: "ok" };
 			case "kept":
 				return { label: "已留下", cls: "ok" };
+			case "deleted":
+				return { label: "已删除", cls: "ok" };
 			case "error":
 				return { label: "出错", cls: "err" };
 			default:
@@ -303,6 +324,9 @@
 					</button>
 					<button class="ghost" disabled={busyId !== null} onclick={() => void keepCard(r)}>
 						✗ 留在收件箱 Esc
+					</button>
+					<button class="ghost danger" disabled={busyId !== null} onclick={() => void deleteCard(r)}>
+						🗑 删除 Del
 					</button>
 				</div>
 			</div>
@@ -497,6 +521,10 @@
 	.card-actions {
 		display: flex;
 		gap: 10px;
+	}
+
+	.card-actions .danger {
+		color: #f14c4c;
 	}
 
 	.ledger-title {

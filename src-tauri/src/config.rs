@@ -110,10 +110,6 @@ pub struct ModelConfig {
     /// 单批处理文件数上限。
     #[serde(default = "default_max_batch")]
     pub max_batch: u32,
-    /// 允许大模型自动创建新类目：开启时高置信的新类目建议自动建类并持久化；
-    /// 关闭时提示词限定只能从现有类目选择，仍产出的新类目建议转审核队列。
-    #[serde(default = "default_true")]
-    pub auto_create_categories: bool,
 }
 
 fn default_true() -> bool {
@@ -128,7 +124,6 @@ impl Default for ModelConfig {
             api_key: String::new(),
             auto_threshold: default_threshold(),
             max_batch: default_max_batch(),
-            auto_create_categories: default_true(),
         }
     }
 }
@@ -466,23 +461,24 @@ mod tests {
 
     #[test]
     fn m7_toggles_defaults_and_roundtrip() {
-        // 默认值：允许新建类目、不扫描已有文件。
+        // 默认值：不扫描已有文件、语义辅助开启。
         let cfg = AppConfig::default();
-        assert!(cfg.model.auto_create_categories);
         assert!(!cfg.scan_existing);
         assert!(cfg.openviking.assist_classification);
-        // 旧配置（两个字段都缺失）→ 取默认值。
+        // 旧配置（字段缺失）→ 取默认值；已下线的 auto_create_categories 等未知字段被忽略。
         let parsed: AppConfig = serde_json::from_str(r#"{"library_root": "D:/库"}"#).unwrap();
-        assert!(parsed.model.auto_create_categories);
         assert!(!parsed.scan_existing);
         assert!(parsed.openviking.assist_classification);
+        let old: AppConfig = serde_json::from_str(
+            r#"{"library_root": "D:/库", "model": {"auto_create_categories": false}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.library_root, "D:/库");
         // 显式值往返。
         let mut cfg2 = AppConfig::default();
-        cfg2.model.auto_create_categories = false;
         cfg2.scan_existing = true;
         let text = serde_json::to_string(&cfg2).unwrap();
         let back: AppConfig = serde_json::from_str(&text).unwrap();
-        assert!(!back.model.auto_create_categories);
         assert!(back.scan_existing);
     }
 

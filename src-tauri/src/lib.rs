@@ -68,7 +68,6 @@ pub fn run() {
             let handle = watcher::spawn_worker(
                 Arc::clone(&store),
                 cfg.clone(),
-                config::config_file_path(app.handle()).ok(),
             );
             let enabled_inboxes = cfg.inbox_folders.iter().filter(|i| i.enabled).count();
             app.manage(Pipeline {
@@ -95,6 +94,7 @@ pub fn run() {
             commands::list_review_queue,
             commands::approve_review,
             commands::reject_review,
+            commands::delete_review,
             commands::undo_archive,
             commands::check_model,
             commands::get_api_key,

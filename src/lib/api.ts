@@ -53,6 +53,11 @@ export function rejectReview(id: number): Promise<void> {
 	return invoke<void>("reject_review", { id });
 }
 
+/** 删除文件（审核队列）：收件箱文件移入回收站，台账标记已删除。 */
+export function deleteReview(id: number): Promise<void> {
+	return invoke<void>("delete_review", { id });
+}
+
 /** 撤销归档：把文件移回原路径。返回恢复后的路径。 */
 export function undoArchive(id: number): Promise<string> {
 	return invoke<string>("undo_archive", { id });
