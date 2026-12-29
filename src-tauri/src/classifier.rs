@@ -73,6 +73,7 @@ pub fn build_prompt(
     input: &ClassifyInput,
     similar: Option<&str>,
     experience_folder: Option<&str>,
+    folder_readme: Option<&str>,
 ) -> String {
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
@@ -81,7 +82,12 @@ pub fn build_prompt(
         p.push_str("## 归档目录（库内经验决定）\n");
         p.push_str(&format!("本文件将根据库内相似文件的经验直接归档到目录：{folder}\n"));
         p.push_str("category 字段必须输出该目录路径（不要输出其他类目，也不要建议新类目）。\n");
-        p.push_str("你仍需要给出符合命名规范的重命名建议、标签、一句话摘要、置信度与理由。\n\n");
+        p.push_str("你仍需要给出符合命名规范的重命名建议、标签、一句话摘要、置信度与理由。\n");
+        // 目标目录 README（v0.2.6）：经验命中后读取目录说明，辅助命名/标签/摘要。
+        if let Some(readme) = folder_readme {
+            p.push_str(&format!("\n## 目标目录说明\n目录 {folder} 的 README（供重命名/标签/摘要参考）：\n{readme}\n"));
+        }
+        p.push_str("\n");
     } else if input.categories.is_empty() {
         // 自由目录模式（v0.2.4）：未设置类目树，目录由库内经验优先、模型命名补位。
         p.push_str("## 归档目录（未设置类目树）\n");
@@ -252,17 +258,20 @@ fn apply_auth(
 /// 网络错误/服务错误立即返回（文件转入 waiting_model 等待重试）；
 /// 输出校验失败时重试，最多 [`MAX_ATTEMPTS`] 次。
 /// `experience_folder` 为经验直投目录（v0.2.2），Some 时提示词强制
-/// category 输出该目录。
+/// category 输出该目录。`folder_readme` 为经验命中目录的 README 内容
+/// （v0.2.6），Some 时注入提示词辅助命名/标签/摘要。
 pub fn classify(
     model: &ModelConfig,
     input: &ClassifyInput,
     similar: Option<&str>,
     experience_folder: Option<&str>,
+    folder_readme: Option<&str>,
 ) -> Result<ClassifyResult, String> {
     let prompt = build_prompt(
         input,
         similar,
         experience_folder,
+        folder_readme,
     );
     let client = reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -455,7 +464,7 @@ mod tests {
 
     #[test]
     fn build_prompt_contains_key_parts() {
-        let p = build_prompt(&input(Some("量子计算综述内容")), None, None);
+        let p = build_prompt(&input(Some("量子计算综述内容")), None, None, None);
         assert!(p.contains("10-项目"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
@@ -467,7 +476,7 @@ mod tests {
 
     #[test]
     fn build_prompt_handles_missing_excerpt() {
-        let p = build_prompt(&input(None), None, None);
+        let p = build_prompt(&input(None), None, None, None);
         assert!(p.contains("未提取到文本内容"));
     }
 
@@ -485,7 +494,7 @@ mod tests {
 
     #[test]
     fn build_prompt_free_mode_when_tree_empty() {
-        let p = build_prompt(&input_free(Some("量子计算综述内容")), None, None);
+        let p = build_prompt(&input_free(Some("量子计算综述内容")), None, None, None);
         assert!(p.contains("未设置类目树"));
         assert!(p.contains("优先沿用下方「库内相似文件」所在的目录"));
         assert!(!p.contains("## 类目树"));
@@ -494,7 +503,7 @@ mod tests {
 
     #[test]
     fn build_prompt_experience_folder_wins_over_free_mode() {
-        let p = build_prompt(&input_free(Some("内容")), None, Some("量子物理"));
+        let p = build_prompt(&input_free(Some("内容")), None, Some("量子物理"), None);
         assert!(p.contains("库内经验决定"));
         assert!(!p.contains("未设置类目树"));
     }
@@ -592,7 +601,7 @@ mod tests {
             auto_threshold: 0.85,
             max_batch: 5,
         };
-        let err = classify(&model, &input(Some("内容")), None, None).unwrap_err();
+        let err = classify(&model, &input(Some("内容")), None, None, None).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");
     }
 
@@ -636,7 +645,7 @@ mod tests {
     #[test]
     fn prompt_always_allows_new_category_suggestion() {
         // v0.2.5 起新目录一律进审核：提示词不再有自动新建开关分支，统一允许建议新类目。
-        let p = build_prompt(&input(Some("内容")), None, None);
+        let p = build_prompt(&input(Some("内容")), None, None, None);
         assert!(p.contains("可以建议一个新类目"));
         assert!(p.contains("最多两级"));
         assert!(!p.contains("不要建议新类目"));
@@ -645,7 +654,7 @@ mod tests {
     #[test]
     fn build_prompt_includes_similar_block() {
         let block = "## 库内相似文件（OpenViking 语义检索）\n- 20-知识/技术文章 | 0.87 | 综述\n归类时参考相似文件的类目保持一致。\n";
-        let with = build_prompt(&input(Some("内容")), Some(block), None);
+        let with = build_prompt(&input(Some("内容")), Some(block), None, None);
         assert!(with.contains("库内相似文件"));
         assert!(with.contains("20-知识/技术文章"));
         // 块位于内容摘要与输出要求之间。
@@ -654,14 +663,14 @@ mod tests {
         let output_pos = with.find("输出要求").unwrap();
         assert!(excerpt_pos < block_pos && block_pos < output_pos);
         // 不注入时无块。
-        let without = build_prompt(&input(Some("内容")), None, None);
+        let without = build_prompt(&input(Some("内容")), None, None, None);
         assert!(!without.contains("库内相似文件"));
     }
 
     #[test]
     fn build_prompt_experience_folder_forces_category() {
         // 经验直投：类目树被归档目录指令替代，category 必须输出经验目录。
-        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"));
+        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None);
         assert!(p.contains("归档目录（库内经验决定）"));
         assert!(p.contains("直接归档到目录：20-知识/技术文章"));
         assert!(p.contains("category 字段必须输出该目录路径"));
@@ -671,8 +680,23 @@ mod tests {
         // 命名规范仍在。
         assert!(p.contains("## 命名规范"));
         // 无经验时类目树照旧。
-        let plain = build_prompt(&input(Some("内容")), None, None);
+        let plain = build_prompt(&input(Some("内容")), None, None, None);
         assert!(plain.contains("## 类目树"));
         assert!(!plain.contains("归档目录（库内经验决定）"));
+    }
+
+    #[test]
+    fn prompt_injects_folder_readme_for_experience() {
+        // v0.2.6：经验命中后注入目标目录 README，辅助命名/标签/摘要。
+        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), Some("放技术文章与教程"));
+        assert!(p.contains("## 目标目录说明"));
+        assert!(p.contains("目录 20-知识/技术文章 的 README"));
+        assert!(p.contains("放技术文章与教程"));
+        // 无 README 时不出现该段。
+        let p2 = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None);
+        assert!(!p2.contains("## 目标目录说明"));
+        // 非经验分支即使有 readme 也不注入（仅经验直投用）。
+        let p3 = build_prompt(&input(Some("内容")), None, None, Some("无关说明"));
+        assert!(!p3.contains("## 目标目录说明"));
     }
 }

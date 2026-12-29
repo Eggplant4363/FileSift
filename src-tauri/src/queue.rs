@@ -248,6 +248,10 @@ fn classify_and_file(
         .filter(|h| h.score >= EXPERIENCE_MIN_SCORE)
         .map(|h| h.folder.as_str())
         .and_then(sanitize_library_folder);
+    // 经验直投命中后：读取目标目录的 README 作为分类参考（v0.2.6）。
+    let folder_readme = experience_folder
+        .as_deref()
+        .and_then(|f| crate::folderguide::read_folder_readme(&cfg.library_root, f));
     let similar_block = if similar_hits.is_empty() {
         None
     } else {
@@ -266,6 +270,7 @@ fn classify_and_file(
         &input,
         similar_block.as_deref(),
         experience_folder.as_deref(),
+        folder_readme.as_deref(),
     ) {
         Ok(mut result) => {
             // 经验直投硬覆盖：目录跟随库内经验（模型仍负责重命名/标签/置信度）。
@@ -1231,6 +1236,64 @@ mod tests {
         assert_eq!(uploads, 1);
         // 模型的类目未被创建（覆盖生效；经验直投直接归档）。
         assert!(!crate::config::category_exists(&cfg.categories, "10-项目/别的类目"));
+    }
+
+    #[test]
+    fn experience_hit_reads_folder_readme_into_prompt() {
+        // v0.2.6：经验命中目标目录后，读取该目录 README 注入提示词辅助命名/标签/摘要。
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        // 目标目录内放置 README（经验命中 folder=20-知识/技术文章）。
+        std::fs::create_dir_all(lib.path().join("20-知识").join("技术文章")).unwrap();
+        std::fs::write(
+            lib.path().join("20-知识").join("技术文章").join("README.md"),
+            "本目录收录量子计算相关技术文章与综述。",
+        )
+        .unwrap();
+        let (model_endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识/技术文章", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let (ov_base, ov_h) = mock_ov_server(true, 0.87, 3);
+        let store = Store::open_in_memory().unwrap();
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = model_endpoint;
+        cfg.openviking.assist_classification = true;
+        cfg.openviking.base_url = ov_base;
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        classify_and_file(
+            &store,
+            &mut cfg,
+            id,
+            &file.to_string_lossy(),
+            "report.txt",
+            "txt",
+            10,
+            Some("量子计算综述内容"),
+            &inbox_dir.path().to_string_lossy(),
+        );
+        let model_request = model_h.join().unwrap();
+        let (_mcp_calls, _uploads) = ov_h.join().unwrap();
+        // 提示词注入目标目录 README。
+        assert!(
+            model_request.contains("## 目标目录说明"),
+            "缺少目录说明段: {model_request}"
+        );
+        assert!(model_request.contains("本目录收录量子计算相关技术文章与综述。"));
+        // 正常归档到经验目录。
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "20-知识/技术文章");
     }
 
     #[test]

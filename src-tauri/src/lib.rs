@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod extractor;
 mod filer;
+mod folderguide;
 mod libindex;
 mod openviking;
 mod queue;
