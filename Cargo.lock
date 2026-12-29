@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "filesift-core"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "encoding_rs",
  "keyring",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "filesift-gpui"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "filesift-core",
  "gpui",
