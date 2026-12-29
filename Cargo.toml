@@ -9,8 +9,8 @@ gpui-macros = { path = "vendor/gpui-macros" }
 
 # 沿用 Tauri 时期的体积优化配置（GNU 工具链下 cdylib 导出表问题已随 Tauri 移除）。
 [profile.release]
-codegen-units = 1
-lto = true
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true
