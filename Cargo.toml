@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/app"]
+
+# gpui-macros 0.3.0 在 stable 下编译失败（用了未稳定的 trim_prefix），
+# vendor 一份并打一行等价替换补丁（vendor/gpui-macros/src/derive_inspector_reflection.rs）。
+[patch.crates-io]
+gpui-macros = { path = "vendor/gpui-macros" }
+
+# 沿用 Tauri 时期的体积优化配置（GNU 工具链下 cdylib 导出表问题已随 Tauri 移除）。
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

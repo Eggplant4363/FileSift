@@ -12,8 +12,7 @@
 ## 开发
 
 ```bash
-pnpm install
-pnpm tauri dev        # 开发模式（需要 Rust 工具链与 WebView2）
+cargo run -p filesift-gpui   # GPUI 前端（需要 Rust 工具链）
 ```
 
 注意：
@@ -25,18 +24,19 @@ pnpm tauri dev        # 开发模式（需要 Rust 工具链与 WebView2）
 ## 测试
 
 ```bash
-pnpm test                   # 前端单元测试（vitest：types / api / app-state）
-pnpm test:coverage          # 带覆盖率报告
-cd src-tauri && cargo test  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列 / 分类 / 规则 / 归档 / 活动日志）
+cargo test -p filesift-core  # Rust 单元测试（配置 / 台账 / 提取 / 监视过滤 / 队列 / 分类 / 规则 / 归档 / 活动日志）
 ```
 
 ## 构建
 
 ```bash
-pnpm tauri build --bundles nsis  # NSIS 安装包（需 makensis 在 PATH）
-# 产物复制到 dist/FileSift-<ver>-setup.exe（沿用 BasaltMonitor 惯例）
+cargo build -p filesift-gpui --release
+# 产物：target/x86_64-pc-windows-gnu/release/filesift-gpui.exe
+# dist/ 内为旧版 Tauri 安装包（v0.1.x–v0.2.x）；GPUI 版安装器管线待建
 ```
 
 ## 技术栈
 
-Tauri 2 + SvelteKit 2（Svelte 5）+ Rust。架构与迭代路线见设计文档第 6、7 节。
+Rust 工作区：`filesift-core`（领域逻辑）+ `filesift-gpui`（GPUI 0.3 前端，Zed 框架）。
+v0.3 开发中：前端由 Tauri 2 + SvelteKit 重写为 GPUI；v1 差异——键盘快捷键、原生下拉/滑块
+改为按钮式交互（各视图文件头注释有列）。架构与迭代路线见设计文档第 6、7 节。

@@ -1,0 +1,13 @@
+[package]
+name = "filesift-gpui"
+version = "0.2.6"
+description = "大模型驱动的文件分类归档助手——GPUI 前端"
+authors = ["orris"]
+edition = "2024"
+
+[dependencies]
+filesift-core = { path = "../core" }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+log = "0.4"
+jiff = "0.2"
