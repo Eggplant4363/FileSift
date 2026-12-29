@@ -1,5 +1,5 @@
 //! FileSift GPUI 前端入口：窗口、顶栏（导航 + 管线状态）与视图切换。
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
 
 mod state;
 mod theme;
