@@ -12,7 +12,7 @@ fn main() {
         let rc = out_dir.join("app_icon.rc");
         let obj = out_dir.join("app_icon.o");
         let ico_path = ico.display().to_string().replace('\\', "/");
-        std::fs::write(&rc, format!("MAINICON ICON \"{ico_path}\"\n")).expect("write rc");
+        std::fs::write(&rc, format!("1 ICON \"{ico_path}\"\n")).expect("write rc");
         let status = Command::new("windres")
             .arg("-O")
             .arg("coff")
