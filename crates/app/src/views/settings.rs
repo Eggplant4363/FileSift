@@ -501,10 +501,10 @@ impl SettingsView {
             .w_full()
             .flex()
             .flex_col()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
-            .rounded_md()
+            .border_color(theme::BORDER())
+            .rounded(px(theme::RADIUS))
             .p_4()
             .mb_3()
             .child(
@@ -712,7 +712,7 @@ impl Render for SettingsView {
                         d.child(
                             div()
                                 .text_size(px(13.0))
-                                .text_color(if ok { theme::OK } else { theme::DANGER })
+                                .text_color(if ok { theme::OK() } else { theme::DANGER() })
                                 .child(text),
                         )
                     }),
@@ -835,7 +835,7 @@ impl Render for SettingsView {
                         d.child(
                             div()
                                 .text_size(px(13.0))
-                                .text_color(if ok { theme::OK } else { theme::DANGER })
+                                .text_color(if ok { theme::OK() } else { theme::DANGER() })
                                 .child(text),
                         )
                     }),
@@ -860,7 +860,7 @@ impl Render for SettingsView {
                         d.child(
                             div()
                                 .text_size(px(13.0))
-                                .text_color(theme::DANGER)
+                                .text_color(theme::DANGER())
                                 .child(self.index_error.clone()),
                         )
                     }),
@@ -905,7 +905,7 @@ impl Render for SettingsView {
             save_bar = save_bar.child(
                 div()
                     .text_size(px(14.0))
-                    .text_color(if *err { theme::DANGER } else { theme::ACCENT })
+                    .text_color(if *err { theme::DANGER() } else { theme::ACCENT() })
                     .child(msg.clone()),
             );
         }
@@ -913,12 +913,14 @@ impl Render for SettingsView {
             div()
                 .id("settings-save")
                 .px_4()
-                .py_1()
-                .rounded_md()
-                .bg(theme::ACCENT)
-                .text_color(rgb(0xffffff))
+                .py(px(6.))
+                .rounded_full()
+                .bg(theme::ACCENT())
+                .text_color(theme::PANEL())
                 .cursor_pointer()
-                .text_size(px(14.0))
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|s| s.opacity(0.88))
                 .when(self.saving, |d| d.opacity(0.5))
                 .child(if self.saving { "保存中…" } else { "保存设置" })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save(cx))),
@@ -933,7 +935,7 @@ impl Render for SettingsView {
 fn hint(text: &str) -> Div {
     div()
         .text_size(px(13.0))
-        .text_color(theme::MUTED)
+        .text_color(theme::MUTED())
         .mt_1()
         .child(text.to_string())
 }
@@ -941,7 +943,7 @@ fn hint(text: &str) -> Div {
 fn label(text: &str) -> Div {
     div()
         .text_size(px(13.0))
-        .text_color(theme::MUTED)
+        .text_color(theme::MUTED())
         .min_w(px(110.0))
         .child(text.to_string())
 }
@@ -963,11 +965,12 @@ where
         .id(ui_id("ghost"))
         .px_3()
         .py_1()
-        .rounded_md()
+        .rounded_full()
         .border_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::BORDER())
         .cursor_pointer()
         .text_size(px(13.0))
+        .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
         .child(text.to_string())
         .on_click(handler)
 }
@@ -980,12 +983,13 @@ where
         .id(ui_id("ghost-danger"))
         .px_3()
         .py_1()
-        .rounded_md()
+        .rounded_full()
         .border_1()
-        .border_color(theme::BORDER)
-        .text_color(theme::DANGER)
+        .border_color(theme::BORDER())
+        .text_color(theme::DANGER())
         .cursor_pointer()
         .text_size(px(13.0))
+        .hover(|s| s.bg(theme::DANGER_SOFT()))
         .child(text.to_string())
         .on_click(handler)
 }
@@ -998,11 +1002,12 @@ where
         .id(ui_id("step"))
         .px_2()
         .py_1()
-        .rounded_md()
+        .rounded_full()
         .border_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::BORDER())
         .cursor_pointer()
         .text_size(px(13.0))
+        .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
         .child(text.to_string())
         .on_click(handler)
 }
@@ -1016,17 +1021,17 @@ where
         .id(ui_id("toggle"))
         .w(px(16.0))
         .h(px(16.0))
-        .rounded_sm()
+        .rounded(px(5.))
         .border_1()
         .cursor_pointer()
         .text_size(px(12.0))
         .when(on, |d| {
-            d.bg(theme::ACCENT)
-                .border_color(theme::ACCENT)
-                .text_color(rgb(0xffffff))
+            d.bg(theme::ACCENT())
+                .border_color(theme::ACCENT())
+                .text_color(theme::PANEL())
                 .child("✓")
         })
-        .when(!on, |d| d.bg(theme::PANEL).border_color(theme::BORDER))
+        .when(!on, |d| d.bg(theme::PANEL()).border_color(theme::BORDER()))
         .on_click(handler)
 }
 

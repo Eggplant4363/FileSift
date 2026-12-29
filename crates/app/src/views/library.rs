@@ -254,14 +254,12 @@ impl LibraryView {
     fn error_banner(text: String) -> Div {
         div()
             .my_2()
-            .bg(rgb(0xfdecec))
-            .border_1()
-            .border_color(rgb(0xf5c6c6))
-            .rounded(px(8.))
+            .bg(theme::DANGER_SOFT())
+            .rounded(px(theme::RADIUS_SM))
             .px_3()
             .py_2()
             .text_size(px(13.))
-            .text_color(theme::DANGER)
+            .text_color(theme::DANGER())
             .child(text)
     }
 
@@ -275,13 +273,13 @@ impl LibraryView {
             .id(format!("lib-btn-{label}"))
             .px_3p5()
             .py_1p5()
-            .rounded(px(8.))
+            .rounded_full()
             .border_1()
-            .border_color(theme::BORDER)
-            .bg(theme::PANEL)
-            .text_size(px(14.))
+            .border_color(theme::BORDER())
+            .bg(theme::PANEL())
+            .text_size(px(13.))
             .cursor_pointer()
-            .hover(|s| s.border_color(theme::ACCENT).text_color(theme::ACCENT))
+            .hover(|s| s.border_color(theme::ACCENT()).text_color(theme::ACCENT()).bg(theme::ACCENT_WEAK()))
             .child(label.to_string())
             .on_click(listener)
     }
@@ -298,9 +296,9 @@ impl LibraryView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::BORDER())
             .rounded(px(theme::RADIUS))
             .p_3()
             .overflow_y_scroll()
@@ -308,7 +306,7 @@ impl LibraryView {
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .mb_2()
                     .child("分类目录"),
             );
@@ -322,20 +320,20 @@ impl LibraryView {
                 .mb_1p5()
                 .px_3()
                 .py_1p5()
-                .rounded(px(8.))
+                .rounded_full()
                 .border_1()
                 .cursor_pointer()
-                .text_size(px(14.))
+                .text_size(px(13.))
+                .hover(|s| s.bg(theme::ACCENT_WEAK()).text_color(theme::ACCENT()))
                 .when(active_root, |d| {
-                    d.bg(theme::ACCENT_WEAK)
-                        .border_color(theme::PANEL)
-                        .text_color(theme::ACCENT)
+                    d.bg(theme::ACCENT_WEAK())
+                        .border_color(theme::PANEL())
+                        .text_color(theme::ACCENT())
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .when(!active_root, |d| {
-                    d.bg(theme::PANEL)
-                        .border_color(theme::BORDER)
-                        .hover(|s| s.border_color(theme::ACCENT).text_color(theme::ACCENT))
+                    d.bg(theme::PANEL())
+                        .border_color(theme::BORDER())
                 })
                 .child("📁 库根目录")
                 .on_click(cx.listener(|this, _, _, cx| this.select_path(Vec::new(), cx))),
@@ -368,8 +366,8 @@ impl LibraryView {
             let mut row = div()
                 .flex()
                 .items_center()
-                .rounded(px(6.))
-                .when(active, |d| d.bg(theme::ACCENT_WEAK));
+                .rounded(px(theme::RADIUS_SM))
+                .when(active, |d| d.bg(theme::ACCENT_WEAK()));
 
             // 展开箭头：只切换展开收起，不选中节点（对应 stopPropagation）。
             if has_kids {
@@ -439,9 +437,9 @@ impl LibraryView {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::BORDER())
             .rounded(px(theme::RADIUS))
             .overflow_hidden();
 
@@ -456,7 +454,7 @@ impl LibraryView {
                 .px_3()
                 .py_2p5()
                 .border_b_1()
-                .border_color(theme::BORDER)
+                .border_color(theme::BORDER())
                 .child(self.action_button("⬆ 上级", up_listener))
                 .child(
                     div()
@@ -469,7 +467,7 @@ impl LibraryView {
                         .ml_auto()
                         .text_size(px(13.))
                         .whitespace_nowrap()
-                        .text_color(theme::MUTED)
+                        .text_color(theme::MUTED())
                         .child(count),
                 )
                 .child(self.action_button("刷新", refresh_listener)),
@@ -490,9 +488,9 @@ impl LibraryView {
                 .gap_2()
                 .px_3()
                 .py(px(7.))
-                .bg(theme::PANEL)
-                .text_size(px(13.))
-                .text_color(theme::MUTED)
+                .bg(theme::SURFACE2())
+                .text_size(px(12.5))
+                .text_color(theme::MUTED2())
                 .child(div().flex_1().min_w_0().child("名称"))
                 .child(div().w(px(90.)).text_right().child("大小"))
                 .child(div().w(px(130.)).text_right().child("修改时间")),
@@ -515,11 +513,11 @@ impl LibraryView {
                     .px_3()
                     .py(px(7.))
                     .border_b_1()
-                    .border_color(rgb(0xf0f2f4))
+                    .border_color(theme::BORDER())
                     .cursor_pointer()
                     .text_size(px(14.))
-                    .when(selected, |d| d.bg(theme::ACCENT_WEAK))
-                    .hover(|s| s.bg(theme::ACCENT_WEAK))
+                    .when(selected, |d| d.bg(theme::ACCENT_WEAK()))
+                    .hover(|s| s.bg(theme::ACCENT_WEAK()))
                     .child(div().flex_1().min_w_0().truncate().child(format!(
                         "{} {}",
                         if is_dir { "📁" } else { "📄" },
@@ -530,7 +528,7 @@ impl LibraryView {
                             .w(px(90.))
                             .text_right()
                             .text_size(px(13.))
-                            .text_color(theme::MUTED)
+                            .text_color(theme::MUTED())
                             .child(if is_dir {
                                 "—".to_string()
                             } else {
@@ -542,10 +540,10 @@ impl LibraryView {
                             .w(px(130.))
                             .text_right()
                             .text_size(px(13.))
-                            .text_color(theme::MUTED)
+                            .text_color(theme::MUTED())
                             .child(theme::format_time(entry.modified_ms as i64)),
                     )
-                    .on_click(row_click),
+                .on_click(row_click),
             );
         }
         // 空目录提示。
@@ -554,7 +552,7 @@ impl LibraryView {
                 div()
                     .p_6()
                     .text_center()
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .child("空目录"),
             );
         }
@@ -570,9 +568,9 @@ impl LibraryView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::BORDER())
             .rounded(px(theme::RADIUS))
             .p_3()
             .overflow_y_scroll()
@@ -580,7 +578,7 @@ impl LibraryView {
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .mb_2()
                     .child("详情"),
             );
@@ -627,17 +625,17 @@ impl LibraryView {
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .text_color(theme::MUTED)
+                                    .text_color(theme::MUTED())
                                     .mb_1()
                                     .child("文本预览（前 2000 字符）"),
                             )
                             .child(
                                 div()
                                     .id("lib-preview")
-                                    .bg(rgb(0xf7f8fa))
+                                    .bg(theme::SURFACE2())
                                     .border_1()
-                                    .border_color(theme::BORDER)
-                                    .rounded(px(8.))
+                                    .border_color(theme::BORDER())
+                                    .rounded(px(theme::RADIUS_SM))
                                     .p_2p5()
                                     .text_size(px(12.5))
                                     .font_family("Consolas")
@@ -656,7 +654,7 @@ impl LibraryView {
             None => {
                 pane = pane.child(
                     div()
-                        .text_color(theme::MUTED)
+                        .text_color(theme::MUTED())
                         .child("单击文件查看详情与文本预览；单击文件夹进入。"),
                 );
             }
@@ -669,7 +667,7 @@ impl LibraryView {
         div()
             .flex()
             .gap_2()
-            .child(div().w(px(70.)).text_color(theme::MUTED).child(label.to_string()))
+            .child(div().w(px(70.)).text_color(theme::MUTED()).child(label.to_string()))
             .child(
                 div()
                     .flex_1()

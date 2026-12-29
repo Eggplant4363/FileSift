@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use filesift_core::config::Category;
 use filesift_core::store::LedgerRecord;
-use gpui::{ClickEvent, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{ClickEvent, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 
 use crate::state::AppState;
 use crate::text_input::TextInput;
@@ -435,9 +435,9 @@ impl ReviewView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .bg(theme::ACCENT_WEAK)
-                    .text_color(theme::ACCENT)
-                    .rounded_md()
+                    .bg(theme::ACCENT_WEAK())
+                    .text_color(theme::ACCENT())
+                    .rounded_full()
                     .px_2()
                     .text_size(px(12.5))
                     .child(t.clone())
@@ -467,9 +467,9 @@ impl ReviewView {
                         .id(format!("rv-tag-add-{id}"))
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded_full()
                         .border_1()
-                        .border_color(theme::BORDER)
+                        .border_color(theme::BORDER())
                         .cursor_pointer()
                         .text_size(px(12.5))
                         .child("添加")
@@ -486,10 +486,10 @@ impl ReviewView {
             .w_full()
             .flex()
             .flex_col()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .rounded_md()
-            .border_color(if is_current { theme::ACCENT } else { theme::BORDER })
+            .rounded(px(theme::RADIUS))
+            .border_color(if is_current { theme::ACCENT() } else { theme::BORDER() })
             .p_4()
             .mb_3();
 
@@ -510,14 +510,14 @@ impl ReviewView {
                 .child(
                     div()
                         .text_size(px(13.0))
-                        .text_color(theme::MUTED)
+                        .text_color(theme::MUTED())
                         .child(format!("来自 {}", Self::inbox_name(r))),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
                         .text_size(px(12.5))
-                        .text_color(if low_conf { theme::WARN } else { theme::MUTED })
+                        .text_color(if low_conf { theme::WARN() } else { theme::MUTED() })
                         .child(format!("置信度 {:.0}% ⚠ 需确认", r.confidence * 100.0)),
                 ),
         );
@@ -526,7 +526,7 @@ impl ReviewView {
         card = card.child(
             div()
                 .text_size(px(13.0))
-                .text_color(theme::MUTED)
+                .text_color(theme::MUTED())
                 .mb_2()
                 .child(excerpt),
         );
@@ -549,7 +549,7 @@ impl ReviewView {
                     d.child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(theme::WARN)
+                            .text_color(theme::WARN())
                             .child("采纳后新建类目"),
                     )
                 })
@@ -576,9 +576,9 @@ impl ReviewView {
                         .id(format!("rv-reset-{id}"))
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded_full()
                         .border_1()
-                        .border_color(theme::BORDER)
+                        .border_color(theme::BORDER())
                         .cursor_pointer()
                         .text_size(px(12.5))
                         .child("重置")
@@ -595,7 +595,7 @@ impl ReviewView {
         card = card.child(
             div()
                 .text_size(px(13.0))
-                .text_color(theme::MUTED)
+                .text_color(theme::MUTED())
                 .mt_1()
                 .mb_2()
                 .child(format!("理由：{}", if r.reason.is_empty() { "—" } else { &r.reason })),
@@ -611,9 +611,9 @@ impl ReviewView {
                         .id(format!("rv-adopt-{id}"))
                         .px_3()
                         .py_1()
-                        .rounded_md()
-                        .bg(theme::ACCENT)
-                        .text_color(rgb(0xffffff))
+                        .rounded_full()
+                        .bg(theme::ACCENT())
+                        .text_color(theme::PANEL())
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .when(busy, |d| d.opacity(0.5))
@@ -629,9 +629,9 @@ impl ReviewView {
                         .id(format!("rv-keep-{id}"))
                         .px_3()
                         .py_1()
-                        .rounded_md()
+                        .rounded_full()
                         .border_1()
-                        .border_color(theme::BORDER)
+                        .border_color(theme::BORDER())
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .when(busy, |d| d.opacity(0.5))
@@ -647,17 +647,17 @@ impl ReviewView {
                         .id(format!("rv-delete-{id}"))
                         .px_3()
                         .py_1()
-                        .rounded_md()
+                        .rounded_full()
                         .border_1()
-                        .border_color(if confirming { theme::DANGER } else { theme::BORDER })
-                        .text_color(theme::DANGER)
+                        .border_color(if confirming { theme::DANGER() } else { theme::BORDER() })
+                        .text_color(theme::DANGER())
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .when(busy, |d| d.opacity(0.5))
                         .child(if confirming {
                             "确认删除？".to_string()
                         } else {
-                            "🗑 删除".to_string()
+                            "删除".to_string()
                         })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(rec) = this.cards.iter().find(|r| r.id == id).cloned() {
@@ -674,10 +674,10 @@ impl ReviewView {
         let busy = self.busy;
         let mut table = div()
             .w_full()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
-            .rounded_md()
+            .border_color(theme::BORDER())
+            .rounded_full()
             .overflow_hidden()
             .text_size(px(13.0));
 
@@ -688,7 +688,7 @@ impl ReviewView {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .text_color(theme::MUTED)
+                .text_color(theme::MUTED())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().w(px(140.0)).child("时间"))
                 .child(div().flex_1().child("文件"))
@@ -705,7 +705,7 @@ impl ReviewView {
                     .w_full()
                     .text_center()
                     .py_7()
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .child(if self.loading {
                         "加载中…"
                     } else {
@@ -723,10 +723,10 @@ impl ReviewView {
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(theme::BORDER)
+                    .border_color(theme::BORDER())
                     .items_center();
                 row = row
-                    .child(div().w(px(140.0)).text_color(theme::MUTED).child(theme::format_time(r.created_ms)))
+                    .child(div().w(px(140.0)).text_color(theme::MUTED()).child(theme::format_time(r.created_ms)))
                     .child(
                         div()
                             .flex_1()
@@ -743,9 +743,8 @@ impl ReviewView {
                                     .flex()
                                     .items_center()
                                     .px_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(color)
+                                    .rounded_full()
+                                    .bg(theme::soft(color))
                                     .text_color(color)
                                     .text_size(px(12.0))
                                     .child(label),
@@ -754,7 +753,7 @@ impl ReviewView {
                     .child(
                         div()
                             .flex_1()
-                            .text_color(theme::MUTED)
+                            .text_color(theme::MUTED())
                             .text_ellipsis()
                             .child(Self::note(r)),
                     )
@@ -765,9 +764,9 @@ impl ReviewView {
                             .id(format!("rv-undo-{id}"))
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .rounded_full()
                             .border_1()
-                            .border_color(theme::BORDER)
+                            .border_color(theme::BORDER())
                             .cursor_pointer()
                             .text_size(px(12.0))
                             .when(busy, |d| d.opacity(0.5))
@@ -791,7 +790,7 @@ impl ReviewView {
 fn label(text: &str) -> Div {
     div()
         .text_size(px(13.0))
-        .text_color(theme::MUTED)
+        .text_color(theme::MUTED())
         .min_w(px(64.0))
         .child(text.to_string())
 }
@@ -817,7 +816,7 @@ impl Render for ReviewView {
                 div()
                     .flex_1()
                     .text_size(px(12.5))
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .child("低置信度文件需人工确认；高置信文件自动归档。"),
             );
         if !self.cards.is_empty() {
@@ -826,9 +825,9 @@ impl Render for ReviewView {
                     .id("rv-approve-all")
                     .px_3()
                     .py_1()
-                    .rounded_md()
+                    .rounded_full()
                     .border_1()
-                    .border_color(theme::BORDER)
+                    .border_color(theme::BORDER())
                     .cursor_pointer()
                     .text_size(px(13.0))
                     .when(busy, |d| d.opacity(0.5))
@@ -841,9 +840,9 @@ impl Render for ReviewView {
                 .id("rv-refresh")
                 .px_3()
                 .py_1()
-                .rounded_md()
+                .rounded_full()
                 .border_1()
-                .border_color(theme::BORDER)
+                .border_color(theme::BORDER())
                 .cursor_pointer()
                 .text_size(px(13.0))
                 .child(if self.loading { "加载中…" } else { "刷新" })
@@ -865,11 +864,11 @@ impl Render for ReviewView {
                     .w_full()
                     .text_center()
                     .py_7()
-                    .bg(theme::PANEL)
+                    .bg(theme::PANEL())
                     .border_1()
-                    .border_color(theme::BORDER)
-                    .rounded_md()
-                    .text_color(theme::MUTED)
+                    .border_color(theme::BORDER())
+                    .rounded_full()
+                    .text_color(theme::MUTED())
                     .child(if self.loading {
                         "加载中…"
                     } else {
@@ -902,11 +901,9 @@ fn error_banner(msg: &str) -> Div {
         .my_2()
         .px_3()
         .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(0xf5c6c6))
-        .bg(rgb(0xfdecec))
-        .text_color(theme::DANGER)
+        .rounded_full()
+        .bg(theme::DANGER_SOFT())
+        .text_color(theme::DANGER())
         .text_size(px(13.0))
         .child(msg.to_string())
 }

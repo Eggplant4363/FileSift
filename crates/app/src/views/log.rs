@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use filesift_core::activity::ActivityEvent;
-use gpui::{Context, Entity, FontWeight, Render, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Entity, FontWeight, Render, Window, div, prelude::*, px};
 
 use crate::state::AppState;
 use crate::theme;
@@ -148,7 +148,7 @@ impl Render for LogView {
                 div()
                     .flex_1()
                     .text_size(px(12.5))
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .child(
                         "内存日志（最近 500 条），重启清空；持久审计见「审核队列」页的管线台账。",
                     ),
@@ -162,22 +162,22 @@ impl Render for LogView {
             filter_row = filter_row.child(
                 div()
                     .id(format!("log-filter-{:?}", level))
-                    .px_2()
+                    .px_3()
                     .py_1()
-                    .rounded(px(8.))
-                    .border_1()
-                    .text_size(px(13.))
+                    .rounded_full()
+                    .text_size(px(12.5))
                     .cursor_pointer()
                     .when(active, |d| {
-                        d.bg(theme::ACCENT_WEAK)
-                            .border_color(theme::PANEL)
-                            .text_color(theme::ACCENT)
+                        d.bg(theme::ACCENT())
+                            .text_color(theme::PANEL())
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |d| {
-                        d.bg(theme::PANEL)
-                            .border_color(theme::BORDER)
-                            .hover(|s| s.border_color(theme::ACCENT).text_color(theme::ACCENT))
+                        d.bg(theme::PANEL())
+                            .border_1()
+                            .border_color(theme::BORDER())
+                            .text_color(theme::MUTED())
+                            .hover(|s| s.text_color(theme::TEXT()))
                     })
                     .child(label)
                     .on_click(listener),
@@ -188,13 +188,13 @@ impl Render for LogView {
                 .id("log-refresh")
                 .px_3p5()
                 .py_1p5()
-                .rounded(px(8.))
+                .rounded_full()
                 .border_1()
-                .border_color(theme::BORDER)
-                .bg(theme::PANEL)
+                .border_color(theme::BORDER())
+                .bg(theme::PANEL())
                 .text_size(px(14.))
                 .cursor_pointer()
-                .hover(|s| s.border_color(theme::ACCENT).text_color(theme::ACCENT))
+                .hover(|s| s.border_color(theme::ACCENT()).text_color(theme::ACCENT()))
                 .child(if self.loading {
                     "加载中…"
                 } else {
@@ -209,23 +209,21 @@ impl Render for LogView {
             root = root.child(
                 div()
                     .my_2()
-                    .bg(rgb(0xfdecec))
-                    .border_1()
-                    .border_color(rgb(0xf5c6c6))
-                    .rounded(px(8.))
+                    .bg(theme::DANGER_SOFT())
+                    .rounded(px(theme::RADIUS_SM))
                     .px_3()
                     .py_2()
                     .text_size(px(13.))
-                    .text_color(theme::DANGER)
+                    .text_color(theme::DANGER())
                     .child(self.error.clone()),
             );
         }
 
         // 日志列表：PANEL 底卡片，逐行 时间 + 级别徽章 + 来源 + 消息。
         let mut log = div()
-            .bg(theme::PANEL)
+            .bg(theme::PANEL())
             .border_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::BORDER())
             .rounded(px(theme::RADIUS))
             .overflow_hidden()
             .text_size(px(13.));
@@ -235,7 +233,7 @@ impl Render for LogView {
                     .py_7()
                     .px_3()
                     .text_center()
-                    .text_color(theme::MUTED)
+                    .text_color(theme::MUTED())
                     .child(if self.loading {
                         "加载中…"
                     } else {
@@ -256,13 +254,13 @@ impl Render for LogView {
                     .gap_2p5()
                     .px_3()
                     .py_1p5()
-                    .hover(|s| s.bg(theme::ACCENT_WEAK))
+                    .hover(|s| s.bg(theme::ACCENT_WEAK()))
                     // 时间（MUTED 等宽感；gpui 无 tabular-nums，用 Consolas 近似）。
                     .child(
                         div()
                             .whitespace_nowrap()
                             .font_family("Consolas")
-                            .text_color(theme::MUTED)
+                            .text_color(theme::MUTED())
                             .child(time),
                     )
                     // 级别徽章：透明底 + 级别色 1px 边框的药丸。
@@ -281,13 +279,13 @@ impl Render for LogView {
                         div()
                             .min_w(px(32.))
                             .whitespace_nowrap()
-                            .text_color(theme::MUTED)
+                            .text_color(theme::MUTED())
                             .child(source),
                     )
                     // 消息：弹性、可换行。
                     .child(div().flex_1().min_w_0().child(message));
                 if i < last {
-                    row = row.border_b_1().border_color(theme::BORDER);
+                    row = row.border_b_1().border_color(theme::BORDER());
                 }
                 log = log.child(row);
             }

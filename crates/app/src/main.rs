@@ -75,13 +75,17 @@ impl Shell {
             .id(format!("nav-{label}"))
             .px_3()
             .py_1()
-            .rounded_md()
+            .rounded_full()
             .cursor_pointer()
-            .text_size(px(14.0))
+            .text_size(px(13.0))
             .when(active, |d| {
-                d.bg(theme::ACCENT_WEAK)
-                    .text_color(theme::ACCENT)
-                    .font_weight(FontWeight::BOLD)
+                d.bg(theme::ACCENT())
+                    .text_color(theme::PANEL())
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, |d| {
+                d.text_color(theme::MUTED())
+                    .hover(|s| s.text_color(theme::TEXT()))
             })
             .child(label.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.set_view(v, cx)))
@@ -98,9 +102,40 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(px(13.0))
-            .text_color(theme::MUTED);
+            .text_size(px(12.5))
+            .text_color(theme::MUTED2());
         status = status.child(div().flex_1());
+        status = status.child(
+            div()
+                .id("theme-toggle")
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(theme::BORDER())
+                .cursor_pointer()
+                .text_size(px(13.0))
+                .text_color(theme::MUTED())
+                .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
+                .child(if theme::is_dark() {
+                    "☀ 浅色".to_string()
+                } else {
+                    "🌙 暗色".to_string()
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    theme::set_dark(!theme::is_dark());
+                    let dark = theme::is_dark();
+                    this.state.update(cx, |s, _| s.config.dark_mode = dark);
+                    let pipeline = this.state.read(cx).pipeline.clone();
+                    let cfg = this.state.read(cx).config.clone();
+                    cx.spawn(async move |_weak, cx| {
+                        cx.background_executor()
+                            .spawn(async move { let _ = filesift_core::commands::save_config(&pipeline, cfg); })
+                            .await;
+                    })
+                    .detach();
+                })),
+        );
         status = status.child(format!("监视 {enabled} 个"));
         match st.counts.as_ref() {
             Some(c) => {
@@ -111,8 +146,12 @@ impl Shell {
                         div()
                             .id("topbar-review")
                             .cursor_pointer()
-                            .text_color(theme::ACCENT)
-                            .child(format!("· 待审核 {}", c.review))
+                            .px_2()
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(theme::ACCENT_WEAK())
+                            .text_color(theme::ACCENT())
+                            .child(format!("待审核 {}", c.review))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_view(View::Review, cx)
                             })),
@@ -120,19 +159,19 @@ impl Shell {
                 }
                 if c.waiting_model > 0 {
                     status = status
-                        .child(div().text_color(theme::WARN).child(format!("· 等模型 {}", c.waiting_model)));
+                        .child(div().text_color(theme::WARN()).child(format!("· 等模型 {}", c.waiting_model)));
                 }
                 if c.error > 0 {
                     status = status
-                        .child(div().text_color(theme::DANGER).child(format!("· 错误 {}", c.error)));
+                        .child(div().text_color(theme::DANGER()).child(format!("· 错误 {}", c.error)));
                 }
             }
             None => status = status.child("· 管线状态…"),
         }
         let (dot, dot_text) = match st.model_online {
-            Some(true) => (theme::OK, "模型在线"),
-            Some(false) => (theme::DANGER, "模型离线"),
-            None => (theme::MUTED, "模型…"),
+            Some(true) => (theme::OK(), "模型在线"),
+            Some(false) => (theme::DANGER(), "模型离线"),
+            None => (theme::MUTED(), "模型…"),
         };
         status = status
             .child(format!("·"))
@@ -141,7 +180,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_md().bg(dot))
+                    .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(dot))
                     .child(dot_text),
             )
             .child(if root_ok {
@@ -154,21 +193,37 @@ impl Shell {
             .flex()
             .items_center()
             .gap_4()
-            .px_4()
-            .py_2()
-            .bg(theme::PANEL)
+            .px_5()
+            .py_3()
+            .bg(theme::PANEL())
             .border_b_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::BORDER())
             .child(
                 div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(17.0))
-                    .child("🗂️ FileSift"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(theme::accent_gradient()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(16.0))
+                            .child("FileSift"),
+                    ),
             )
-            .child(self.nav(View::Library, "文件库", cx))
-            .child(self.nav(View::Review, "审核队列", cx))
-            .child(self.nav(View::Log, "活动日志", cx))
-            .child(self.nav(View::Settings, "设置", cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .rounded_full()
+                    .bg(theme::SURFACE2())
+                    .child(self.nav(View::Library, "文件库", cx))
+                    .child(self.nav(View::Review, "审核队列", cx))
+                    .child(self.nav(View::Log, "活动日志", cx))
+                    .child(self.nav(View::Settings, "设置", cx)),
+            )
             .child(status)
     }
 }
@@ -202,7 +257,8 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::BG)
+            .bg(theme::BG())
+            .text_color(theme::TEXT())
             .child(self.topbar(cx))
             .child(
                 div()
@@ -218,6 +274,7 @@ fn main() {
     init_logging();
     let (pipeline, config) = filesift_core::init();
     let pipeline = std::sync::Arc::new(pipeline);
+    theme::set_dark(config.dark_mode);
     application().run(|cx: &mut App| {
         let state = cx.new(|_| AppState::new(pipeline, config));
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);

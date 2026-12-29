@@ -579,9 +579,9 @@ impl Element for TextElement {
 
         // 空内容显示占位文本（MUTED）；有内容用主题文本色。
         let (display_text, text_color): (SharedString, Hsla) = if content.is_empty() {
-            (input.placeholder.clone(), theme::MUTED.into())
+            (input.placeholder.clone(), theme::MUTED().into())
         } else {
-            (content, style.color)
+            (content, theme::TEXT().into())
         };
 
         let run = TextRun {
@@ -646,7 +646,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    theme::ACCENT,
+                    theme::ACCENT(),
                 )),
             )
         } else {
@@ -662,7 +662,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme::ACCENT_WEAK,
+                    theme::ACCENT_WEAK(),
                 )),
                 None,
             )
@@ -744,16 +744,16 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(theme::PANEL)
+            .bg(if focused { theme::PANEL() } else { theme::SURFACE2() })
             .border_1()
-            .border_color(if focused { theme::ACCENT } else { theme::BORDER })
-            .rounded(px(6.))
+            .border_color(if focused { theme::ACCENT() } else { theme::BORDER() })
+            .rounded(px(theme::RADIUS_SM))
             .overflow_hidden()
             .px(px(8.))
             .py(px(4.))
             .line_height(px(18.))
             .text_size(px(13.))
-            .text_color(theme::TEXT)
+            .text_color(theme::TEXT())
             .child(TextElement { input: cx.entity() })
     }
 }

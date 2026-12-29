@@ -178,6 +178,9 @@ pub struct AppConfig {
     /// 关闭（默认）只处理监视启动后新出现的文件。
     #[serde(default)]
     pub scan_existing: bool,
+    /// 暗色模式（顶栏切换，持久化于配置文件）。
+    #[serde(default)]
+    pub dark_mode: bool,
 }
 
 impl Default for AppConfig {
@@ -189,6 +192,7 @@ impl Default for AppConfig {
             model: ModelConfig::default(),
             openviking: OpenVikingConfig::default(),
             scan_existing: false,
+            dark_mode: false,
         }
     }
 }
