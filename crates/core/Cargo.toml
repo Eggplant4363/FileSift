@@ -1,6 +1,6 @@
 [package]
 name = "filesift-core"
-version = "0.2.6"
+version = "0.3.0"
 description = "大模型驱动的文件分类归档助手——核心业务（台账/管线/配置/OpenViking）"
 authors = ["orris"]
 edition = "2024"
