@@ -99,6 +99,7 @@ impl Shell {
 
         // 右对齐：flex_1 撑开spacer（ml_auto 在 0.3.0 未验证，不用）。
         let mut status = div()
+            .flex_1()
             .flex()
             .items_center()
             .gap_1()
@@ -195,7 +196,7 @@ impl Shell {
             .gap_4()
             .px_5()
             .py_3()
-            .bg(theme::PANEL())
+            .bg(theme::TOPBAR())
             .border_b_1()
             .border_color(theme::BORDER())
             .child(
@@ -225,7 +226,61 @@ impl Shell {
                     .child(self.nav(View::Settings, "设置", cx)),
             )
             .child(status)
-    }
+            // 沉浸式窗口控制：原生标题栏隐藏后自绘最小化/最大化/关闭。
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("win-min")
+                                                        .px_2()
+                            .py(px(2.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(13.0))
+                            .text_color(theme::MUTED())
+                            .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
+                            .child("─")
+                            .on_click(cx.listener(|_, _, window, _| {
+                                log::info!("winbtn: min (client)");
+                                window.minimize_window();
+                            }))
+                    )
+                    .child(
+                        div()
+                            .id("win-max")
+                                                        .px_2()
+                            .py(px(2.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(13.0))
+                            .text_color(theme::MUTED())
+                            .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
+                            .child("☐")
+                            .on_click(cx.listener(|_, _, window, _| {
+                                log::info!("winbtn: max (client)");
+                                window.zoom_window();
+                            }))
+                    )
+                    .child(
+                        div()
+                            .id("win-close")
+                                                        .px_2()
+                            .py(px(2.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(13.0))
+                            .text_color(theme::MUTED())
+                            .hover(|s| s.bg(theme::DANGER_SOFT()).text_color(theme::DANGER()))
+                            .child("×")
+                            .on_click(cx.listener(|_, _, window, _| {
+                                log::info!("winbtn: close (client)");
+                                window.remove_window();
+                            }))
+                    ),
+            )    }
 }
 
 impl Render for Shell {
@@ -270,8 +325,155 @@ impl Render for Shell {
     }
 }
 
-fn main() {
-    init_logging();
+/// 沉浸式窗口控制补丁（gpui 0.3 Windows 后端的 window_control 命中测试不可用、
+/// 未激活首击被激活吞噬）：子类化本窗口——
+/// - 顶栏按钮区返回 HTCLIENT（阻止 gpui 错误 NC 命中），未激活首击吞掉原消息并重放一对（单次点击生效）；
+/// - 顶栏空白区返回 HTCAPTION，交给系统原生拖拽/激活。
+#[cfg(windows)]
+mod winpatch {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ACT_FIRST: AtomicBool = AtomicBool::new(false);
+    static SWALLOW: AtomicBool = AtomicBool::new(false);
+
+    const WM_MOUSEACTIVATE: u32 = 0x21;
+    const WM_NCHITTEST: u32 = 0x84;
+    const WM_LBUTTONDOWN: u32 = 0x201;
+    const WM_LBUTTONUP: u32 = 0x202;
+    const HTCLIENT: isize = 1;
+    const HTCAPTION: isize = 2;
+    const TOPBAR_H: isize = 56;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Rect {
+        l: i32,
+        t: i32,
+        r: i32,
+        b: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Point {
+        x: isize,
+        y: isize,
+    }
+    type SubProc = unsafe extern "system" fn(isize, u32, isize, isize, isize, usize) -> isize;
+    type EnumProc = unsafe extern "system" fn(isize, isize) -> bool;
+
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(hwnd: isize, proc: SubProc, id: usize, ref_data: isize) -> bool;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn DefSubclassProc(hwnd: isize, msg: u32, wp: isize, lp: isize, ref_data: isize) -> isize;
+        fn PostMessageW(hwnd: isize, msg: u32, wp: isize, lp: isize) -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> bool;
+        fn ScreenToClient(hwnd: isize, pt: *mut Point) -> bool;
+        fn GetClientRect(hwnd: isize, rect: *mut Rect) -> bool;
+        fn EnumWindows(cb: EnumProc, lparam: isize) -> bool;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetClassNameW(hwnd: isize, buf: *mut u16, max: isize) -> isize;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> bool {
+        let mut cls = [0u16; 64];
+        GetClassNameW(hwnd, cls.as_mut_ptr(), 64);
+        let name = String::from_utf16_lossy(
+            &cls[..cls.iter().position(|c| *c == 0).unwrap_or(64)],
+        );
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if name == "Zed::Window" && pid == GetCurrentProcessId() {
+            *(lparam as *mut isize) = hwnd;
+            return false;
+        }
+        true
+    }
+
+    pub fn find() -> isize {
+        let mut out: isize = 0;
+        unsafe { EnumWindows(enum_cb, &mut out as *mut isize as isize) };
+        out
+    }
+
+    unsafe extern "system" fn proc(hwnd: isize, msg: u32, wp: isize, lp: isize, _ref: isize, _sup: usize) -> isize {
+        unsafe fn chain(hwnd: isize, msg: u32, wp: isize, lp: isize, _ref: isize) -> isize {
+            DefSubclassProc(hwnd, msg, wp, lp, _ref)
+        }
+        match msg {
+            WM_MOUSEACTIVATE => {
+                let hi = (lp as u32 >> 16) as u32;
+                if hi == WM_LBUTTONDOWN {
+                    ACT_FIRST.store(true, Ordering::Relaxed);
+                }
+                chain(hwnd, msg, wp, lp, _ref)
+            }
+            WM_NCHITTEST => {
+                let mut pt = Point {
+                    x: (lp as u32 as i16) as isize,
+                    y: (lp as u32 >> 16) as u16 as i16 as isize,
+                };
+                unsafe { ScreenToClient(hwnd, &mut pt) };
+                let y = pt.y;
+                if y >= 0 && y < TOPBAR_H {
+                    let mut r = Rect::default();
+                    unsafe { GetClientRect(hwnd, &mut r) };
+                    let x = pt.x;
+                    let w = (r.r - r.l) as isize;
+                    let in_btn = (x >= w - 159 && x <= w - 129)
+                        || (x >= w - 117 && x <= w - 87)
+                        || (x >= w - 68 && x <= w - 38);
+                    return if in_btn { HTCLIENT } else { HTCAPTION };
+                }
+                chain(hwnd, msg, wp, lp, _ref)
+            }
+            0xA1 => {
+                ACT_FIRST.store(false, Ordering::Relaxed);
+                chain(hwnd, msg, wp, lp, _ref)
+            }
+            WM_LBUTTONDOWN => {
+                if ACT_FIRST.swap(false, Ordering::Relaxed) {
+                    SWALLOW.store(true, Ordering::Relaxed);
+                    PostMessageW(hwnd, WM_LBUTTONDOWN, wp, lp);
+                    PostMessageW(hwnd, WM_LBUTTONUP, wp, lp);
+                    return 0;
+                }
+                chain(hwnd, msg, wp, lp, _ref)
+            }
+            WM_LBUTTONUP => {
+                if SWALLOW.swap(false, Ordering::Relaxed) {
+                    return 0;
+                }
+                chain(hwnd, msg, wp, lp, _ref)
+            }
+            _ => chain(hwnd, msg, wp, lp, _ref),
+        }
+    }
+
+    /// 自测：强制走一次"未激活首击"重放路径（PostMessage 一对 down/up 到最小化按钮）。
+    pub fn selftest_click(hwnd: isize) {
+        unsafe {
+            ACT_FIRST.store(true, Ordering::Relaxed);
+            // 最小化按钮中心（客户端坐标）：右缘 144、顶栏中部 28
+            let mut r = Rect::default();
+            GetClientRect(hwnd, &mut r);
+            let x = (r.r - r.l) as isize - 144;
+            let lp = (x as u32 as u64) | ((28u32 as u64) << 16);
+            PostMessageW(hwnd, WM_LBUTTONDOWN, 0, lp as isize);
+            PostMessageW(hwnd, WM_LBUTTONUP, 0, lp as isize);
+            log::info!("winpatch: selftest click posted at ({x},28)");
+        }
+    }
+
+    pub fn install(hwnd: isize) {
+        unsafe { SetWindowSubclass(hwnd, proc, 0x5151, 0) };
+    }
+}
+
+fn main() {    init_logging();
     let (pipeline, config) = filesift_core::init();
     let pipeline = std::sync::Arc::new(pipeline);
     theme::set_dark(config.dark_mode);
@@ -283,7 +485,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("FileSift".into()),
-                    appears_transparent: false,
+                    appears_transparent: true,
                     traffic_light_position: None,
                 }),
                 ..Default::default()
@@ -291,6 +493,21 @@ fn main() {
             move |_, cx| cx.new(|cx| Shell::new(state.clone(), cx)),
         )
         .detach_and_log_err(cx);
+        cx.spawn(async move |cx| {
+            let hwnd = cx
+                .background_executor()
+                .spawn(async move { winpatch::find() })
+                .await;
+            if hwnd != 0 {
+                winpatch::install(hwnd);
+                log::info!("winpatch: subclass installed hwnd={hwnd}");
+                if std::env::args().any(|a| a == "--selftest") {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    winpatch::selftest_click(hwnd);
+                }
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

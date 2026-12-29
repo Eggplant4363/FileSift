@@ -48,6 +48,8 @@ pub struct Palette {
     pub muted_soft: Rgba,
     pub grad_from: Rgba,
     pub grad_to: Rgba,
+    /// 顶栏底色：浅色为白卡片色；暗色与身体同色（仅细线分隔，避免分层突兀）。
+    pub topbar: Rgba,
 }
 
 /// 浅色（--ux-page #F4F2EE 等）。
@@ -73,6 +75,7 @@ pub const LIGHT: Palette = Palette {
     muted_soft: ca(0x57, 0x53, 0x5f, 0.10),
     grad_from: c(0x7b, 0x61, 0xff),
     grad_to: c(0x3d, 0x8b, 0xff),
+    topbar: c(0xff, 0xff, 0xff),
 };
 
 /// 深色（--ux-page #07080D 等）。
@@ -98,6 +101,7 @@ pub const DARK: Palette = Palette {
     muted_soft: ca(0xf4, 0xf0, 0xe8, 0.10),
     grad_from: c(0xb7, 0xa4, 0xff),
     grad_to: c(0x7d, 0xb4, 0xff),
+    topbar: c(0x07, 0x08, 0x0d),
 };
 
 static DARK_ON: AtomicBool = AtomicBool::new(false);
@@ -177,6 +181,9 @@ pub fn WARN_SOFT() -> Rgba {
 }
 pub fn MUTED_SOFT() -> Rgba {
     pal().muted_soft
+}
+pub fn TOPBAR() -> Rgba {
+    pal().topbar
 }
 
 /// 卡片圆角（px）。
