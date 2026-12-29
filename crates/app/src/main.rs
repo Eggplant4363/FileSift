@@ -260,8 +260,7 @@ impl Shell {
                             .hover(|s| s.bg(theme::SURFACE2()).text_color(theme::TEXT()))
                             .child("☐")
                             .on_click(cx.listener(|_, _, window, _| {
-                                log::info!("winbtn: max (client)");
-                                window.zoom_window();
+                                winpatch::zoom_toggle(winpatch::hwnd());
                             }))
                     )
                     .child(
@@ -331,10 +330,11 @@ impl Render for Shell {
 /// - 顶栏空白区返回 HTCAPTION，交给系统原生拖拽/激活。
 #[cfg(windows)]
 mod winpatch {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     static ACT_FIRST: AtomicBool = AtomicBool::new(false);
     static SWALLOW: AtomicBool = AtomicBool::new(false);
+    static HWND: AtomicIsize = AtomicIsize::new(0);
 
     const WM_MOUSEACTIVATE: u32 = 0x21;
     const WM_NCHITTEST: u32 = 0x84;
@@ -376,6 +376,8 @@ mod winpatch {
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
         fn GetClassNameW(hwnd: isize, buf: *mut u16, max: isize) -> isize;
         fn GetCurrentProcessId() -> u32;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn ShowWindowAsync(hwnd: isize, cmd: isize) -> i32;
     }
 
     unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> bool {
@@ -468,7 +470,23 @@ mod winpatch {
         }
     }
 
+    /// 最大化/还原切换（gpui zoom_window 只最大化不还原）。
+    pub fn zoom_toggle(hwnd: isize) {
+        unsafe {
+            if IsZoomed(hwnd) != 0 {
+                ShowWindowAsync(hwnd, 9); // SW_RESTORE
+            } else {
+                ShowWindowAsync(hwnd, 3); // SW_MAXIMIZE
+            }
+        }
+    }
+
+    pub fn hwnd() -> isize {
+        HWND.load(Ordering::Relaxed)
+    }
+
     pub fn install(hwnd: isize) {
+        HWND.store(hwnd, Ordering::Relaxed);
         unsafe { SetWindowSubclass(hwnd, proc, 0x5151, 0) };
     }
 }
