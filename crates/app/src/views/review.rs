@@ -138,10 +138,14 @@ impl ReviewView {
                 continue;
             }
             let noop = Rc::new(|_| {});
-            self.cat_inputs.insert(
-                r.id,
-                cx.new(|inner_cx| TextInput::new(format!("{}（可输入新目录）", if r.category.trim().is_empty() { "目录路径" } else { r.category.as_str() }).into(), noop.clone(), inner_cx)),
-            );
+            // v0.3.6：预填模型建议目录（卡片上直接可见路径，可改）。
+            let cat = cx.new(|inner_cx| {
+                TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)
+            });
+            if !r.category.trim().is_empty() {
+                cat.update(cx, |t, cx| t.set_value(r.category.clone().into(), cx));
+            }
+            self.cat_inputs.insert(r.id, cat);
             self.name_inputs.insert(
                 r.id,
                 cx.new(|inner_cx| {
@@ -374,10 +378,13 @@ impl ReviewView {
     /// 重置一张卡片的草稿与输入。
     fn reset_draft(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
         let noop = Rc::new(|_| {});
-        self.cat_inputs.insert(
-            r.id,
-            cx.new(|inner_cx| TextInput::new(format!("{}（可输入新目录）", if r.category.trim().is_empty() { "目录路径" } else { r.category.as_str() }).into(), noop.clone(), inner_cx)),
-        );
+        let cat = cx.new(|inner_cx| {
+            TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)
+        });
+        if !r.category.trim().is_empty() {
+            cat.update(cx, |t, cx| t.set_value(r.category.clone().into(), cx));
+        }
+        self.cat_inputs.insert(r.id, cat);
         self.name_inputs.insert(
             r.id,
             cx.new(|inner_cx| {
@@ -885,7 +892,7 @@ impl Render for ReviewView {
                     .flex_1()
                     .text_size(px(12.5))
                     .text_color(theme::MUTED())
-                    .child("低置信度文件需人工确认；高置信文件自动归档。"),
+                    .child("低置信或需新建目录的文件需人工确认；高置信且目录已存在时自动归档。"),
             );
         if !self.cards.is_empty() {
             head = head.child(
@@ -968,7 +975,7 @@ impl Render for ReviewView {
                     .child(if self.loading {
                         "加载中…"
                     } else {
-                        "审核队列为空——低置信度的文件会出现在这里，高置信文件自动归档。"
+                        "审核队列为空——低置信或需新建目录的文件会出现在这里，高置信且目录已存在时自动归档。"
                     }),
             );
         } else {

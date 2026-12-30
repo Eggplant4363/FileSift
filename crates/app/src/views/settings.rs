@@ -468,7 +468,7 @@ impl Render for SettingsView {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.pick_dir(cx, false)),
                     )),
             )
-            .child(hint("归档目录由大模型自主决策（可含子目录），目录不存在时自动在库根下创建。"));
+            .child(hint("归档目录由大模型自主决策（可含子目录）；目录不存在时进审核队列，采纳后在库根下创建。"));
         root = root.child(self.render_card("库根目录", lib_body));
 
         // ---- 监视收件箱 ----
@@ -649,7 +649,7 @@ impl Render for SettingsView {
                     )),
             )
             .child(hint(
-                "置信度不低于阈值的文件自动归档（模型自主决策的目录不存在时自动创建）；低于阈值的 \
+                "置信度不低于阈值且目录已存在的文件自动归档；低于阈值或需新建目录的 \
                  结果进入审核队列人工确认（审核时可删除文件或自定义目录）。API 密钥只存入 Windows 凭据 \
                  管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。",
             ));

@@ -1,7 +1,7 @@
 //! 串行处理队列：稳定检测 → SHA256 → 文本提取 → LLM 分类 → 分流归档。
 //!
 //! 本地模型 max-running=1，所有 LLM 调用都经本队列串行执行；
-//! 归档目录由模型自主决策（库内经验优先），目录不存在时自动创建。
+//! 归档目录由模型自主决策（库内经验优先）；需新建目录时进审核队列，采纳后创建。
 //! 模型不可用时文件转入 waiting_model，工作线程空闲时每 30 秒自动重试。
 
 use std::path::{Path, PathBuf};
@@ -309,8 +309,12 @@ fn classify_and_file(
                 confidence: result.confidence,
                 reason: &result.reason,
             };
-            if result.confidence >= cfg.model.auto_threshold {
-                // 高置信 → 自动归档（目录不存在时自动创建）。
+            // v0.3.6：目标目录不存在（需新建）一律进审核队列；自动归档仅限高置信 + 已有目录。
+            let dest_exists = category_dir(&cfg.library_root, &result.category)
+                .map(|p| Path::new(&p).exists())
+                .unwrap_or(false);
+            if result.confidence >= cfg.model.auto_threshold && dest_exists {
+                // 高置信 + 已有目录 → 自动归档。
                 if experience_folder.is_some() {
                     // 经验直投：台账记录相似得分。
                     if let Some(score) = similar_hits.first().map(|h| h.score) {
@@ -334,15 +338,17 @@ fn classify_and_file(
                     }
                 }
             } else {
-                // 低置信 → 审核队列（文件留在收件箱）。
+                // 低置信或需新建目录 → 审核队列（文件留在收件箱）。
+                let why = if dest_exists {
+                    format!("低置信（{:.2}）", result.confidence)
+                } else {
+                    format!("需新建目录（{}）", result.category)
+                };
                 match store.mark_review(id, &fields) {
                     Ok(()) => activity::record(
                         "warn",
                         "审核",
-                        &format!(
-                            "低置信（{:.2}）进审核队列: {file_name} → {}",
-                            result.confidence, result.category
-                        ),
+                        &format!("{why}进审核队列: {file_name} → {}", result.category),
                     ),
                     Err(e) => {
                         activity::record("error", "审核", &format!("写入审核队列失败 {file_name}: {e}"));
@@ -704,8 +710,10 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&root);
+        // 归档路径需目录已存在（v0.3.6：新目录进审核）。
+        std::fs::create_dir_all(dir.path().join("工具/脚本")).unwrap();
 
-        // 1) 模型高置信 → archived。
+        // 1) 模型高置信 + 已有目录 → archived。
         let (endpoint, model_h) = mock_model_server(&chat_response(
             r#"{"category": "工具/脚本", "tags": ["脚本"], "new_name": null, "summary": "汇总", "confidence": 0.95, "reason": "学术综述"}"#,
         ));
@@ -809,9 +817,9 @@ mod tests {
         )
     }
 
-    /// 高置信 + 新目录（v0.3.5 起）：直接归档，目录不存在时自动创建。
+    /// 高置信 + 新目录（v0.3.6 起）：进审核队列（目录不创建、文件留收件箱）。
     #[test]
-    fn high_confidence_new_folder_auto_archives() {
+    fn high_confidence_new_folder_goes_to_review() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -844,22 +852,17 @@ mod tests {
             &inbox_dir.path().to_string_lossy(),
         );
         h.join().unwrap();
-        // 目录自动创建，文件已归档移动。
+        // v0.3.6：需新建目录 → 审核队列（文件留收件箱、目录未创建）。
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.status, STATUS_REVIEW);
         assert_eq!(rec.category, "20-知识/量子计算");
-        assert!(!file.exists());
-        assert!(lib
-            .path()
-            .join("20-知识")
-            .join("量子计算")
-            .join("report.txt")
-            .exists());
+        assert!(file.exists());
+        assert!(!lib.path().join("20-知识").join("量子计算").exists());
     }
 
-    /// 模型自主决策目录（v0.3.5 起）：无相似参考时自拟新目录，高置信直接归档并自动建目录。
+    /// 模型自主决策目录（v0.3.6 起）：自拟新目录进审核队列（高置信不跳过审核）。
     #[test]
-    fn model_decides_folder_auto_creates() {
+    fn model_decides_folder_new_dir_goes_to_review() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -894,16 +897,12 @@ mod tests {
         let req = h.join().unwrap();
         // 提示词进入自主决策分支。
         assert!(req.contains("由你自主决定"));
-        // 高置信 → 直接归档，目录自动创建。
+        // v0.3.6：需新建目录 → 审核队列（高置信不跳过）。
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.status, STATUS_REVIEW);
         assert_eq!(rec.category, "量子计算笔记");
-        assert!(!file.exists());
-        assert!(lib
-            .path()
-            .join("量子计算笔记")
-            .join("report.txt")
-            .exists());
+        assert!(file.exists());
+        assert!(!lib.path().join("量子计算笔记").exists());
     }
 
     /// 经验直投：相似命中 ≥0.5 硬覆盖目录，直接归档不进审核。
@@ -932,6 +931,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        std::fs::create_dir_all(lib.path().join("20-知识/技术文章")).unwrap();
         classify_and_file(
             &store,
             &mut cfg,
@@ -1065,6 +1065,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        std::fs::create_dir_all(lib.path().join("20-知识/技术文章")).unwrap();
         classify_and_file(
             &store,
             &mut cfg,
@@ -1117,6 +1118,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        std::fs::create_dir_all(lib.path().join("20-知识/技术文章")).unwrap();
         classify_and_file(
             &store,
             &mut cfg,
@@ -1194,6 +1196,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        std::fs::create_dir_all(lib.path().join("20-知识/技术文章")).unwrap();
         classify_and_file(
             &store,
             &mut cfg,
@@ -1312,6 +1315,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        std::fs::create_dir_all(lib.path().join("10-项目")).unwrap();
         classify_and_file(
             &store,
             &mut cfg,
