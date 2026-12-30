@@ -7,7 +7,7 @@
 并归档到 PARA 结构的文件库中；低置信度文件进入人工审核队列，全程可撤销。
 
 - 设计文档：[docs/DESIGN.md](docs/DESIGN.md)
-- 当前版本：v0.3.0（前端由 Tauri/SvelteKit 全量重写为 GPUI 原生界面：四视图、Lucian 现代设计令牌、浅/暗双主题、沉浸式顶栏与单次点击窗口按钮、应用图标；后端抽为 filesift-core）
+- 当前版本：v0.3.4（GPUI 原生界面：四视图、双主题、顶栏实时统计、审核队列全局快捷键 Enter/Esc/Delete、台账撤销与错误横幅可关闭）
 
 ## 开发
 
