@@ -13,7 +13,6 @@ pub mod folderguide;
 pub mod libindex;
 pub mod openviking;
 pub mod queue;
-pub mod rules;
 pub mod store;
 pub mod watcher;
 

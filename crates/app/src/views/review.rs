@@ -1,4 +1,4 @@
-//! 审核队列视图：上方审核卡片（可编辑类目/名称/标签），下方管线台账表格。
+//! 审核队列视图：上方审核卡片（可编辑目录/名称/标签），下方管线台账表格。
 //! 移植自 src/lib/components/ReviewQueue.svelte。
 //!
 //! 键盘快捷键（旧 DESIGN 5.2 语义）：Enter 采纳 / Esc 留在收件箱 / Delete 删除，
@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use filesift_core::config::Category;
 use filesift_core::store::LedgerRecord;
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, KeystrokeEvent, SharedString, Subscription,
@@ -21,7 +20,7 @@ use crate::state::{AppState, View};
 use crate::text_input::TextInput;
 use crate::theme;
 
-/// 编辑草稿中不属于输入框的部分（类目/名称直接读输入框当前值）。
+/// 编辑草稿中不属于输入框的部分（目录/名称直接读输入框当前值）。
 #[derive(Default, Clone)]
 struct Draft {
     tags: Vec<String>,
@@ -141,7 +140,7 @@ impl ReviewView {
             let noop = Rc::new(|_| {});
             self.cat_inputs.insert(
                 r.id,
-                cx.new(|inner_cx| TextInput::new("类目路径（可输入新类目）".into(), noop.clone(), inner_cx)),
+                cx.new(|inner_cx| TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)),
             );
             self.name_inputs.insert(
                 r.id,
@@ -162,7 +161,7 @@ impl ReviewView {
         }
     }
 
-    /// 当前值：类目/名称读输入框，标签读草稿。
+    /// 当前值：目录/名称读输入框，标签读草稿。
     fn current_fields(
         &self,
         cx: &Context<Self>,
@@ -183,24 +182,6 @@ impl ReviewView {
             new_name,
             self.drafts.get(&r.id).map(|d| d.tags.clone()).unwrap_or_default(),
         )
-    }
-
-    /// 类目候选（扁平化路径列表，含中间层级）。
-    fn category_options(&self, cx: &Context<Self>) -> Vec<String> {
-        fn walk(nodes: &[Category], prefix: &str, out: &mut Vec<String>) {
-            for n in nodes {
-                let p = if prefix.is_empty() {
-                    n.name.clone()
-                } else {
-                    format!("{prefix}/{}", n.name)
-                };
-                out.push(p.clone());
-                walk(&n.children, &p, out);
-            }
-        }
-        let mut out = Vec::new();
-        walk(&self.state.read(cx).config.categories, "", &mut out);
-        out
     }
 
     /// 执行一个审核动作（后台），结束后清理草稿并重载。
@@ -395,7 +376,7 @@ impl ReviewView {
         let noop = Rc::new(|_| {});
         self.cat_inputs.insert(
             r.id,
-            cx.new(|inner_cx| TextInput::new("类目路径（可输入新类目）".into(), noop.clone(), inner_cx)),
+            cx.new(|inner_cx| TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)),
         );
         self.name_inputs.insert(
             r.id,
@@ -475,7 +456,6 @@ impl ReviewView {
         r: &LedgerRecord,
         is_current: bool,
         threshold: f64,
-        options: &[String],
         cx: &mut Context<Self>,
     ) -> Div {
         let id = r.id;
@@ -496,7 +476,12 @@ impl ReviewView {
             .get(&id)
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();
-        let is_new_category = !current_category.is_empty() && !options.contains(&current_category);
+        // 目录在库根下已存在 → 非新建（v0.3.5 起按磁盘判断，不再对照类目树）。
+        let root = self.state.read(cx).config.library_root.trim().to_string();
+        let is_new_category = !current_category.is_empty()
+            && !filesift_core::queue::category_dir(&root, &current_category)
+                .map(|p| std::path::Path::new(&p).exists())
+                .unwrap_or(false);
         let tags = self.drafts.get(&id).map(|d| d.tags.clone()).unwrap_or_default();
         let low_conf = r.confidence < threshold;
         let confirming = self.confirm_delete == Some(id);
@@ -613,7 +598,7 @@ impl ReviewView {
                 .items_center()
                 .gap_2()
                 .mb_2()
-                .child(label("建议分类"))
+                .child(label("建议目录"))
                 .child(
                     div()
                         .flex_1()
@@ -625,7 +610,7 @@ impl ReviewView {
                         div()
                             .text_size(px(12.0))
                             .text_color(theme::WARN())
-                            .child("采纳后新建类目"),
+                            .child("采纳后新建目录"),
                     )
                 })
                 .child(label("建议名称"))
@@ -876,7 +861,6 @@ fn label(text: &str) -> Div {
 impl Render for ReviewView {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let threshold = self.state.read(cx).config.model.auto_threshold;
-        let options = self.category_options(cx);
         let busy = self.busy;
 
         let mut root = div()
@@ -990,7 +974,7 @@ impl Render for ReviewView {
         } else {
             let cards = self.cards.clone();
             for (i, r) in cards.iter().enumerate() {
-                root = root.child(self.render_card(r, i == 0, threshold, &options, cx));
+                root = root.child(self.render_card(r, i == 0, threshold, cx));
             }
         }
 

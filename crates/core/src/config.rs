@@ -81,23 +81,6 @@ impl Default for InboxFolder {
     }
 }
 
-/// 分类类目树节点。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Category {
-    pub name: String,
-    pub children: Vec<Category>,
-}
-
-impl Default for Category {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            children: Vec::new(),
-        }
-    }
-}
-
 /// 本地大模型相关配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -165,12 +148,11 @@ impl Default for OpenVikingConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    /// 文件库根目录（PARA 结构的顶层）。
+    /// 文件库根目录。归档目录不设预定义类目树：由大模型自主决策
+    /// （库内经验优先），目录不存在时自动创建。
     pub library_root: String,
     /// 被监视的收件箱文件夹列表。
     pub inbox_folders: Vec<InboxFolder>,
-    /// 分类类目树。
-    pub categories: Vec<Category>,
     pub model: ModelConfig,
     pub openviking: OpenVikingConfig,
     /// 监视启动（含配置保存后的监视重建）时是否扫描收件箱已有文件：
@@ -188,7 +170,6 @@ impl Default for AppConfig {
         Self {
             library_root: String::new(),
             inbox_folders: Vec::new(),
-            categories: default_categories(),
             model: ModelConfig::default(),
             openviking: OpenVikingConfig::default(),
             scan_existing: false,
@@ -197,73 +178,11 @@ impl Default for AppConfig {
     }
 }
 
-fn leaf(name: &str) -> Category {
-    Category {
-        name: name.to_string(),
-        children: Vec::new(),
-    }
-}
-
-/// 初始类目树：GTD 收件箱 + PARA 混合结构（见 docs/DESIGN.md 第 4 节）。
-fn default_categories() -> Vec<Category> {
-    vec![
-        Category {
-            name: "10-项目".to_string(),
-            children: vec![
-                leaf("Basalt"),
-                leaf("BasaltMonitor"),
-                leaf("HomeControl"),
-                leaf("HomeDesktop"),
-            ],
-        },
-        Category {
-            name: "20-知识".to_string(),
-            children: vec![leaf("技术文章"), leaf("教程指南"), leaf("截图收集"), leaf("数据表格")],
-        },
-        Category {
-            name: "30-资料".to_string(),
-            children: vec![leaf("安装包"), leaf("模板"), leaf("字体图标")],
-        },
-        Category {
-            name: "90-归档".to_string(),
-            children: Vec::new(),
-        },
-    ]
-}
-
-/// 按节点名序列在类目树中查找完整路径；未找到返回 None。
-pub fn find_category_path(categories: &[Category], parts: &[&str]) -> Option<String> {
-    let mut nodes = categories;
-    let mut path = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        let part = part.trim();
-        if part.is_empty() {
-            return None;
-        }
-        let node = nodes.iter().find(|n| n.name.trim() == part)?;
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(node.name.trim());
-        if i + 1 == parts.len() {
-            return Some(path);
-        }
-        nodes = &node.children;
-    }
-    None
-}
-
-/// 类目路径（/ 分隔）是否存在于类目树。
-pub fn category_exists(categories: &[Category], path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    find_category_path(categories, &parts).is_some()
-}
-
 /// 类目路径段的最大长度（字符数）与最大层级数。
 const CATEGORY_SEG_MAX: usize = 20;
 const CATEGORY_DEPTH_MAX: usize = 2;
 
-/// 校验并清洗模型建议的类目路径（纯函数）。
+/// 校验并清洗模型建议的归档目录路径（纯函数）。
 ///
 /// 规则：`/` 分隔、最多两级；每段去空白、剔除 Windows 文件名非法字符
 ///（\ : * ? " < > | 与控制字符）、截断到 20 字符；无有效段返回 None。
@@ -295,38 +214,6 @@ pub fn sanitize_category_path(raw: &str) -> Option<String> {
         return None;
     }
     Some(cleaned.join("/"))
-}
-
-/// 确保类目路径存在于树中（逐级创建缺失节点）；返回是否新建了节点。
-pub fn ensure_category_path(categories: &mut Vec<Category>, path: &str) -> bool {
-    let segs: Vec<&str> = path
-        .split('/')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if segs.is_empty() {
-        return false;
-    }
-    let mut created = false;
-    let mut nodes = categories;
-    for (i, seg) in segs.iter().enumerate() {
-        let idx = match nodes.iter().position(|n| n.name.trim() == *seg) {
-            Some(i) => i,
-            None => {
-                nodes.push(Category {
-                    name: seg.to_string(),
-                    children: Vec::new(),
-                });
-                created = true;
-                nodes.len() - 1
-            }
-        };
-        if i + 1 == segs.len() {
-            break;
-        }
-        nodes = &mut nodes[idx].children;
-    }
-    created
 }
 
 /// 保存前的业务校验（阈值与批量上限需合法）。
@@ -460,14 +347,6 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// 类目树允许留空：自由目录模式（v0.2.4）下保存校验不拦截。
-    #[test]
-    fn validate_allows_empty_category_tree() {
-        let mut cfg = AppConfig::default();
-        cfg.categories = Vec::new();
-        assert!(validate(&cfg).is_ok());
-    }
-
     #[test]
     fn m7_toggles_defaults_and_roundtrip() {
         // 默认值：不扫描已有文件、语义辅助开启。
@@ -492,15 +371,8 @@ mod tests {
     }
 
     #[test]
-    fn default_config_has_para_tree() {
+    fn default_config_values() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.categories.len(), 4);
-        assert_eq!(cfg.categories[0].name, "10-项目");
-        assert_eq!(cfg.categories[0].children.len(), 4);
-        assert_eq!(cfg.categories[1].name, "20-知识");
-        assert_eq!(cfg.categories[1].children.len(), 4);
-        assert_eq!(cfg.categories[3].name, "90-归档");
-        assert!(cfg.categories[3].children.is_empty());
         assert_eq!(cfg.model.endpoint, "http://127.0.0.1:8080");
         assert_eq!(cfg.model.model, "Qwen4-35B-A3B");
         assert_eq!(cfg.model.auto_threshold, 0.85);
@@ -522,7 +394,6 @@ mod tests {
             ..Default::default()
         });
         cfg.model.auto_threshold = 0.7;
-        cfg.categories[0].children.push(leaf("新项目"));
 
         save_cfg(&path, &cfg).unwrap();
         let loaded = load_from(&path).unwrap();
@@ -532,7 +403,6 @@ mod tests {
         assert_eq!(loaded.inbox_folders[0].path, r"C:\Downloads");
         assert!(!loaded.inbox_folders[0].enabled);
         assert_eq!(loaded.model.auto_threshold, 0.7);
-        assert_eq!(loaded.categories[0].children.len(), 5);
     }
 
     #[test]
@@ -541,12 +411,12 @@ mod tests {
         let path = dir.path().join("config.json");
 
         let cfg = load_from(&path).unwrap();
-        assert_eq!(cfg.categories.len(), 4);
         assert!(path.exists(), "缺失时应自动写入默认配置文件");
 
         // 二次读取走磁盘解析路径，结果一致。
         let cfg2 = load_from(&path).unwrap();
-        assert_eq!(cfg2.categories.len(), 4);
+        assert_eq!(cfg2.library_root, cfg.library_root);
+        assert_eq!(cfg2.model.endpoint, cfg.model.endpoint);
     }
 
     #[test]
@@ -563,12 +433,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
 
-        // 只有 library_root：容器级 #[serde(default)] 用结构体 Default 实现补齐缺失字段——
-        // 类目树恢复 PARA 模板，收件箱为空集合，标量取业务默认值。
+        // 只有 library_root：容器级 #[serde(default)] 用结构体 Default 实现补齐缺失字段。
         fs::write(&path, r#"{"library_root": "D:\\库"}"#).unwrap();
         let cfg = load_from(&path).unwrap();
         assert_eq!(cfg.library_root, "D:\\库");
-        assert_eq!(cfg.categories.len(), 4);
         assert!(cfg.inbox_folders.is_empty());
         assert_eq!(cfg.model.endpoint, "http://127.0.0.1:8080");
         assert_eq!(cfg.model.model, "Qwen4-35B-A3B");
@@ -663,47 +531,5 @@ mod tests {
         assert_eq!(out.chars().count(), 20);
         // 多级空白合并后仍合法。
         assert_eq!(sanitize_category_path(" 10-项目 / 新方向 ").as_deref(), Some("10-项目/新方向"));
-    }
-
-    #[test]
-    fn ensure_category_path_creates_and_detects() {
-        let mut tree = default_categories();
-        // 已存在 → false。
-        assert!(!ensure_category_path(&mut tree, "20-知识"));
-        assert!(!ensure_category_path(&mut tree, "10-项目/Basalt"));
-        // 新建顶层 → true。
-        assert!(ensure_category_path(&mut tree, "40-生活"));
-        assert!(category_exists(&tree, "40-生活"));
-        // 新建子类目 → true，父节点不变。
-        assert!(ensure_category_path(&mut tree, "40-生活/健身"));
-        assert!(category_exists(&tree, "40-生活/健身"));
-        assert_eq!(tree.len(), 5);
-        // 重复创建 → false。
-        assert!(!ensure_category_path(&mut tree, "40-生活/健身"));
-        // 空路径 → false。
-        assert!(!ensure_category_path(&mut tree, ""));
-    }
-
-    #[test]
-    fn category_path_lookup() {
-        let tree = default_categories();
-        assert_eq!(
-            find_category_path(&tree, &["10-项目"]).as_deref(),
-            Some("10-项目")
-        );
-        assert_eq!(
-            find_category_path(&tree, &["10-项目", "Basalt"]).as_deref(),
-            Some("10-项目/Basalt")
-        );
-        assert_eq!(
-            find_category_path(&tree, &["30-资料", "安装包"]).as_deref(),
-            Some("30-资料/安装包")
-        );
-        assert_eq!(find_category_path(&tree, &["10-项目", "不存在"]), None);
-        assert_eq!(find_category_path(&tree, &["不存在"]), None);
-        assert_eq!(find_category_path(&tree, &[]), None);
-        assert!(category_exists(&tree, "20-知识/技术文章"));
-        assert!(!category_exists(&tree, "20-知识/不存在"));
-        assert!(!category_exists(&tree, ""));
     }
 }

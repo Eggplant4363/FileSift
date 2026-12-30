@@ -1,27 +1,27 @@
 //! LLM 分类器（DESIGN.md ⑤）：OpenAI 兼容客户端 + 提示词构建 + JSON 结果校验。
 //!
-//! 分类上下文 = 类目树 + 文件元数据 + 内容摘要 + （可选）OpenViking
+//! 分类上下文 = 文件元数据 + 内容摘要 + （可选）OpenViking
 //! 相似文件检索注入（v0.2 语义检索，调用方传入已格式化的块）
 //! + （可选）经验直投目录（v0.2.2，强制 category 输出库内经验目录）。
 //! 模型输出必须通过校验（置信度合法等），校验失败最多重试 2 次。
-//! 类目允许模型建议新路径（sanitize 校验后由管线/审核流程创建，
-//! 见 config::sanitize_category_path）。
+//! 归档目录由模型自主决策（v0.3.5 起类目树移除）：库内经验优先，
+//! 无经验时模型自拟目录名；路径经 sanitize 校验（config::sanitize_category_path），
+//! 目录不存在时由归档流程自动创建。
 
 use std::time::Instant;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::config::{Category, ModelConfig, category_exists, sanitize_category_path};
+use crate::config::{ModelConfig, sanitize_category_path};
 
-/// 分类请求上下文（文件元数据 + 内容摘要 + 类目树）。
+/// 分类请求上下文（文件元数据 + 内容摘要）。
 pub struct ClassifyInput<'a> {
     pub file_name: &'a str,
     pub ext: &'a str,
     pub size: u64,
     pub source_inbox: &'a str,
     pub excerpt: Option<&'a str>,
-    pub categories: &'a [Category],
 }
 
 /// 分类结果（对应 DESIGN.md ⑤ 的 JSON 契约）。
@@ -40,35 +40,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// 输出校验失败时的最大尝试次数（含首次）。
 const MAX_ATTEMPTS: usize = 3;
 
-/// 把类目树渲染为缩进列表（提示词用）。
-pub fn render_categories(categories: &[Category]) -> String {
-    let mut out = String::new();
-    render_recursive(categories, 0, &mut out);
-    out
-}
-
-fn render_recursive(nodes: &[Category], depth: usize, out: &mut String) {
-    for n in nodes {
-        let name = n.name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        out.push_str(&"  ".repeat(depth));
-        out.push_str(name);
-        out.push('\n');
-        render_recursive(&n.children, depth + 1, out);
-    }
-}
-
 /// 构建分类提示词（纯函数，便于测试）。
 ///
 /// `similar` 为 OpenViking 相似文件检索结果的格式化块（v0.2 语义检索
 /// 注入）；None 表示不注入。
 /// `experience_folder` 为经验直投目录（v0.2.2）：Some 时提示词以归档目录
-/// 指令替代类目树，category 必须输出该目录（管线解析后硬覆盖）。
-/// 类目树为空（用户未设置分类目录）且非经验直投时进入自由目录模式
-/// （v0.2.4）：不展示类目树，归档目录由库内相似文件经验优先决定。
-/// 模型建议的新目录一律进审核队列（v0.2.5）：用户采纳后才创建目录并归档。
+/// 指令替代自主决策段，category 必须输出该目录（管线解析后硬覆盖）。
+/// 无经验直投时归档目录由模型自主决策：库内相似文件经验优先，
+/// 无相似参考时自拟新目录（可含子目录），目录不存在时自动创建。
 pub fn build_prompt(
     input: &ClassifyInput,
     similar: Option<&str>,
@@ -78,27 +57,21 @@ pub fn build_prompt(
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
     if let Some(folder) = experience_folder {
-        // 经验直投（v0.2.2）：目录由库内经验决定，不再展示类目树。
+        // 经验直投（v0.2.2）：目录由库内经验决定。
         p.push_str("## 归档目录（库内经验决定）\n");
         p.push_str(&format!("本文件将根据库内相似文件的经验直接归档到目录：{folder}\n"));
-        p.push_str("category 字段必须输出该目录路径（不要输出其他类目，也不要建议新类目）。\n");
+        p.push_str("category 字段必须输出该目录路径（不要输出其他目录）。\n");
         p.push_str("你仍需要给出符合命名规范的重命名建议、标签、一句话摘要、置信度与理由。\n");
         // 目标目录 README（v0.2.6）：经验命中后读取目录说明，辅助命名/标签/摘要。
         if let Some(readme) = folder_readme {
             p.push_str(&format!("\n## 目标目录说明\n目录 {folder} 的 README（供重命名/标签/摘要参考）：\n{readme}\n"));
         }
         p.push_str("\n");
-    } else if input.categories.is_empty() {
-        // 自由目录模式（v0.2.4）：未设置类目树，目录由库内经验优先、模型命名补位。
-        p.push_str("## 归档目录（未设置类目树）\n");
-        p.push_str("用户未设置分类目录，归档目录由你决定：优先沿用下方「库内相似文件」所在的目录；没有可参考的相似文件时，提议一个简洁的新目录名。\n");
-        p.push_str("目录最多两级、用 / 连接，每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符。\n\n");
     } else {
-        p.push_str("## 类目树\n");
-        p.push_str("category 优先从下面的类目树中选择（用 / 连接的完整路径，如 \"20-知识/技术文章\"；也可以选顶层类目）。\n");
-        p.push_str("如果现有类目确实都不合适，可以建议一个新类目：最多两级、用 / 连接（如 \"20-知识/健身记录\"），每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符；reason 中说明为什么现有类目不够用。\n");
-        p.push_str(&render_categories(input.categories));
-        p.push_str("\n");
+        // 目录自主决策：库内经验优先、模型命名补位，可自建子目录。
+        p.push_str("## 归档目录（由你自主决定）\n");
+        p.push_str("归档目录由你自主决策：优先沿用下方「库内相似文件」所在的目录；没有可参考的相似文件时，自主命名一个简洁的目录（可含子目录），归档时目录不存在会自动创建。\n");
+        p.push_str("目录最多两级、用 / 连接，每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符。\n\n");
     }
     p.push_str("## 命名规范\n");
     p.push_str("{日期}_{来源}_{主题}[_v{版本}].{扩展名}，例：2026-12-18_微信_量子计算综述_v1.pdf。\n");
@@ -129,13 +102,9 @@ pub fn build_prompt(
     }
     p.push_str("\n## 输出要求\n");
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
-    p.push_str("{\"category\": \"类目完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
+    p.push_str("{\"category\": \"目录完整路径\", \"tags\": [\"标签1\", \"标签2\"], \"new_name\": \"新文件名或null\", \"summary\": \"一句话内容摘要\", \"confidence\": 0.92, \"reason\": \"一句话分类理由\"}\n\n");
     p.push_str("要求：\n");
-    if experience_folder.is_none() && input.categories.is_empty() {
-        p.push_str("1. category 输出「归档目录」说明中确定的目录路径。\n");
-    } else {
-        p.push_str("1. category 优先使用类目树中真实存在的路径；确实没有合适类目时才建议新路径（最多两级、名称合法简洁）。\n");
-    }
+    p.push_str("1. category 输出「归档目录」说明中确定的目录路径。\n");
     p.push_str("2. tags 给 2-5 个简洁的中文标签。\n");
     p.push_str("3. confidence 是 0 到 1 之间的小数，表示你的确定程度。\n");
     p.push_str("4. 拿不准时 confidence 给低值，reason 说明不确定原因。\n");
@@ -153,9 +122,10 @@ fn strip_code_fence(s: &str) -> &str {
 
 /// 解析并校验模型输出（纯函数，便于测试）。
 ///
-/// 校验点：JSON 合法、category 为树内路径或合法的新类目建议（sanitize 后返回）、
-/// confidence 截断到 0..1、tags 去空去重限量、new_name 的 "null" 字符串视为无建议。
-pub fn parse_result(text: &str, categories: &[Category]) -> Result<ClassifyResult, String> {
+/// 校验点：JSON 合法、category 为合法目录路径（sanitize 后返回，目录不存在时
+/// 由归档流程创建）、confidence 截断到 0..1、tags 去空去重限量、
+/// new_name 的 "null" 字符串视为无建议。
+pub fn parse_result(text: &str) -> Result<ClassifyResult, String> {
     let json_str = strip_code_fence(text.trim());
     let value: Value =
         serde_json::from_str(json_str).map_err(|e| format!("模型输出不是合法 JSON: {e}"))?;
@@ -169,14 +139,10 @@ pub fn parse_result(text: &str, categories: &[Category]) -> Result<ClassifyResul
     if category_raw.is_empty() {
         return Err("模型输出缺少 category 字段".to_string());
     }
-    // 树内路径原样使用；否则视为模型的新类目建议，sanitize 校验（非法则重试）。
-    let category = if category_exists(categories, &category_raw) {
-        category_raw
-    } else {
-        sanitize_category_path(&category_raw).ok_or_else(|| {
-            format!("类目路径不合法（最多两级，每段 20 字以内，不含 \\ / : * ? \" < > |）: {category_raw}")
-        })?
-    };
+    // 目录路径一律 sanitize 校验（非法则重试）；不存在时归档流程自动创建。
+    let category = sanitize_category_path(&category_raw).ok_or_else(|| {
+        format!("目录路径不合法（最多两级，每段 20 字以内，不含 \\ / : * ? \" < > |）: {category_raw}")
+    })?;
 
     let mut tags: Vec<String> = value
         .get("tags")
@@ -321,7 +287,7 @@ pub fn classify(
             continue;
         }
 
-        match parse_result(content, input.categories) {
+        match parse_result(content) {
             Ok(result) => return Ok(result),
             Err(e) => {
                 last_err = e;
@@ -435,11 +401,6 @@ pub fn test_model(endpoint: &str, model: &str, api_key: &str) -> Result<TestResu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AppConfig;
-
-    fn tree() -> Vec<crate::config::Category> {
-        AppConfig::default().categories
-    }
 
     fn input<'a>(excerpt: Option<&'a str>) -> ClassifyInput<'a> {
         ClassifyInput {
@@ -448,24 +409,13 @@ mod tests {
             size: 1234,
             source_inbox: r"C:\Inbox",
             excerpt,
-            // 测试内泄漏类目树，让返回值可以带 'static 生命周期。
-            categories: Box::leak(tree().into_boxed_slice()),
         }
-    }
-
-    #[test]
-    fn render_categories_is_indented() {
-        let rendered = render_categories(&tree());
-        assert!(rendered.contains("10-项目\n"));
-        assert!(rendered.contains("  Basalt\n"));
-        assert!(rendered.contains("20-知识\n"));
-        assert!(rendered.contains("  技术文章\n"));
     }
 
     #[test]
     fn build_prompt_contains_key_parts() {
         let p = build_prompt(&input(Some("量子计算综述内容")), None, None, None);
-        assert!(p.contains("10-项目"));
+        assert!(p.contains("由你自主决定"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
         assert!(p.contains(r"C:\Inbox"));
@@ -480,38 +430,17 @@ mod tests {
         assert!(p.contains("未提取到文本内容"));
     }
 
-    /// 自由目录模式输入：类目树为空。
-    fn input_free(excerpt: Option<&'static str>) -> ClassifyInput<'static> {
-        ClassifyInput {
-            file_name: "报告.txt",
-            ext: "txt",
-            size: 1234,
-            source_inbox: r"C:\Inbox",
-            excerpt,
-            categories: Box::leak(Vec::<crate::config::Category>::new().into_boxed_slice()),
-        }
-    }
-
-    #[test]
-    fn build_prompt_free_mode_when_tree_empty() {
-        let p = build_prompt(&input_free(Some("量子计算综述内容")), None, None, None);
-        assert!(p.contains("未设置类目树"));
-        assert!(p.contains("优先沿用下方「库内相似文件」所在的目录"));
-        assert!(!p.contains("## 类目树"));
-        assert!(p.contains("category 输出「归档目录」说明中确定的目录路径"));
-    }
-
     #[test]
     fn build_prompt_experience_folder_wins_over_free_mode() {
-        let p = build_prompt(&input_free(Some("内容")), None, Some("量子物理"), None);
+        let p = build_prompt(&input(Some("内容")), None, Some("量子物理"), None);
         assert!(p.contains("库内经验决定"));
-        assert!(!p.contains("未设置类目树"));
+        assert!(!p.contains("由你自主决定"));
     }
 
     #[test]
     fn parse_valid_json() {
         let json = r#"{"category": "20-知识/技术文章", "tags": ["量子", "综述"], "new_name": "2026-12-18_微信_量子计算综述_v1.txt", "summary": "一篇综述", "confidence": 0.92, "reason": "内容为学术综述"}"#;
-        let r = parse_result(json, &tree()).unwrap();
+        let r = parse_result(json).unwrap();
         assert_eq!(r.category, "20-知识/技术文章");
         assert_eq!(r.tags, vec!["量子", "综述"]);
         assert_eq!(r.new_name.as_deref(), Some("2026-12-18_微信_量子计算综述_v1.txt"));
@@ -522,38 +451,38 @@ mod tests {
     #[test]
     fn parse_strips_code_fence() {
         let json = "```json\n{\"category\": \"10-项目\", \"confidence\": 0.5}\n```";
-        let r = parse_result(json, &tree()).unwrap();
+        let r = parse_result(json).unwrap();
         assert_eq!(r.category, "10-项目");
     }
 
     #[test]
-    fn parse_treats_unknown_category_as_suggestion() {
-        // 树外但合法的路径 → 作为新类目建议接受（M5 起由管线/审核流程创建）。
+    fn parse_sanitize_unknown_path() {
+        // 模型自拟路径 → sanitize 校验通过（目录不存在时由归档流程创建）。
         let json = r#"{"category": "99-幻觉/不存在", "confidence": 0.9}"#;
-        let r = parse_result(json, &tree()).unwrap();
+        let r = parse_result(json).unwrap();
         assert_eq!(r.category, "99-幻觉/不存在");
     }
 
     #[test]
     fn parse_rejects_missing_category() {
-        let err = parse_result(r#"{"confidence": 0.9}"#, &tree()).unwrap_err();
+        let err = parse_result(r#"{"confidence": 0.9}"#).unwrap_err();
         assert!(err.contains("缺少 category"), "unexpected: {err}");
     }
 
     #[test]
     fn parse_rejects_invalid_json() {
-        let err = parse_result("not json at all", &tree()).unwrap_err();
+        let err = parse_result("not json at all").unwrap_err();
         assert!(err.contains("不是合法 JSON"), "unexpected: {err}");
     }
 
     #[test]
     fn parse_clamps_confidence() {
-        let r = parse_result(r#"{"category": "10-项目", "confidence": 1.7}"#, &tree()).unwrap();
+        let r = parse_result(r#"{"category": "10-项目", "confidence": 1.7}"#).unwrap();
         assert_eq!(r.confidence, 1.0);
-        let r = parse_result(r#"{"category": "10-项目", "confidence": -0.3}"#, &tree()).unwrap();
+        let r = parse_result(r#"{"category": "10-项目", "confidence": -0.3}"#).unwrap();
         assert_eq!(r.confidence, 0.0);
         // 缺失 confidence → 0。
-        let r = parse_result(r#"{"category": "10-项目"}"#, &tree()).unwrap();
+        let r = parse_result(r#"{"category": "10-项目"}"#).unwrap();
         assert_eq!(r.confidence, 0.0);
     }
 
@@ -567,7 +496,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        let r = parse_result(&json, &tree()).unwrap();
+        let r = parse_result(&json).unwrap();
         assert_eq!(r.tags.len(), 8, "tags 应截断到 8 个");
         assert_eq!(r.tags[0], "重复");
         assert!(!r.tags.contains(&"重复".to_string()) || r.tags.iter().filter(|t| *t == "重复").count() == 1);
@@ -575,21 +504,10 @@ mod tests {
 
     #[test]
     fn parse_new_name_null_string_is_none() {
-        let r = parse_result(r#"{"category": "10-项目", "new_name": "null"}"#, &tree()).unwrap();
+        let r = parse_result(r#"{"category": "10-项目", "new_name": "null"}"#).unwrap();
         assert_eq!(r.new_name, None);
-        let r = parse_result(r#"{"category": "10-项目", "new_name": "  "}"#, &tree()).unwrap();
+        let r = parse_result(r#"{"category": "10-项目", "new_name": "  "}"#).unwrap();
         assert_eq!(r.new_name, None);
-    }
-
-    #[test]
-    fn category_exists_variants() {
-        let t = tree();
-        assert!(category_exists(&t, "10-项目"));
-        assert!(category_exists(&t, "10-项目/Basalt"));
-        assert!(category_exists(&t, "20-知识/技术文章"));
-        assert!(!category_exists(&t, "10-项目/不存在"));
-        assert!(!category_exists(&t, ""));
-        assert!(!category_exists(&t, "不存在"));
     }
 
     #[test]
@@ -611,28 +529,27 @@ mod tests {
     }
 
     #[test]
-    fn parse_accepts_new_category_suggestion() {
-        // 树外路径 → sanitize 后作为新类目建议通过（由管线/审核流程创建）。
-        let json = r#"{"category": "20-知识/健身记录", "confidence": 0.8, "reason": "现有类目无健身"}"#;
-        let r = parse_result(json, &tree()).unwrap();
+    fn parse_accepts_suggested_folder() {
+        // 模型自拟目录 → sanitize 后通过（由归档流程创建）。
+        let json = r#"{"category": "20-知识/健身记录", "confidence": 0.8, "reason": "知识下无健身"}"#;
+        let r = parse_result(json).unwrap();
         assert_eq!(r.category, "20-知识/健身记录");
         // 带非法字符 → 清洗后通过。
         let r = parse_result(
             r#"{"category": " 40-生活 / 记账:笔记 ", "confidence": 0.7}"#,
-            &tree(),
         )
         .unwrap();
         assert_eq!(r.category, "40-生活/记账笔记");
     }
 
     #[test]
-    fn parse_rejects_invalid_new_category() {
+    fn parse_rejects_invalid_folder() {
         // 超过两级 → 校验失败（触发重试）。
-        let err = parse_result(r#"{"category": "a/b/c", "confidence": 0.9}"#, &tree()).unwrap_err();
-        assert!(err.contains("类目路径不合法"), "unexpected: {err}");
+        let err = parse_result(r#"{"category": "a/b/c", "confidence": 0.9}"#).unwrap_err();
+        assert!(err.contains("目录路径不合法"), "unexpected: {err}");
         // 全非法字符 → 失败。
-        let err = parse_result(r#"{"category": "***", "confidence": 0.9}"#, &tree()).unwrap_err();
-        assert!(err.contains("类目路径不合法"), "unexpected: {err}");
+        let err = parse_result(r#"{"category": "***", "confidence": 0.9}"#).unwrap_err();
+        assert!(err.contains("目录路径不合法"), "unexpected: {err}");
     }
 
     #[test]
@@ -642,14 +559,6 @@ mod tests {
         // 空地址。
         assert!(test_model("  ", "test", "").is_err());
     }
-    #[test]
-    fn prompt_always_allows_new_category_suggestion() {
-        // v0.2.5 起新目录一律进审核：提示词不再有自动新建开关分支，统一允许建议新类目。
-        let p = build_prompt(&input(Some("内容")), None, None, None);
-        assert!(p.contains("可以建议一个新类目"));
-        assert!(p.contains("最多两级"));
-        assert!(!p.contains("不要建议新类目"));
-    }
 
     #[test]
     fn build_prompt_includes_similar_block() {
@@ -657,31 +566,29 @@ mod tests {
         let with = build_prompt(&input(Some("内容")), Some(block), None, None);
         assert!(with.contains("库内相似文件"));
         assert!(with.contains("20-知识/技术文章"));
-        // 块位于内容摘要与输出要求之间。
+        // 块位于内容摘要与输出要求之间（指令段的「库内相似文件」措辞不算块头）。
         let excerpt_pos = with.find("内容摘要").unwrap();
-        let block_pos = with.find("库内相似文件").unwrap();
+        let block_pos = with.find("## 库内相似文件").unwrap();
         let output_pos = with.find("输出要求").unwrap();
         assert!(excerpt_pos < block_pos && block_pos < output_pos);
         // 不注入时无块。
         let without = build_prompt(&input(Some("内容")), None, None, None);
-        assert!(!without.contains("库内相似文件"));
+        assert!(!without.contains("## 库内相似文件"));
     }
 
     #[test]
     fn build_prompt_experience_folder_forces_category() {
-        // 经验直投：类目树被归档目录指令替代，category 必须输出经验目录。
+        // 经验直投：归档目录指令替代自主决策段，category 必须输出经验目录。
         let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None);
         assert!(p.contains("归档目录（库内经验决定）"));
         assert!(p.contains("直接归档到目录：20-知识/技术文章"));
         assert!(p.contains("category 字段必须输出该目录路径"));
-        // 类目树段被替代。
-        assert!(!p.contains("## 类目树"));
-        assert!(!p.contains("可以建议一个新类目"));
+        assert!(!p.contains("由你自主决定"));
         // 命名规范仍在。
         assert!(p.contains("## 命名规范"));
-        // 无经验时类目树照旧。
+        // 无经验时提示词为自主决策段。
         let plain = build_prompt(&input(Some("内容")), None, None, None);
-        assert!(plain.contains("## 类目树"));
+        assert!(plain.contains("归档目录（由你自主决定）"));
         assert!(!plain.contains("归档目录（库内经验决定）"));
     }
 

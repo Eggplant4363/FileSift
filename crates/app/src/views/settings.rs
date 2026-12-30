@@ -1,5 +1,5 @@
-//! 设置视图：编辑配置草稿（库根/收件箱/类目树/模型/OpenViking），保存生效。
-//! 移植自 src/lib/components/SettingsView.svelte 与 CategoryEditor.svelte。
+//! 设置视图：编辑配置草稿（库根/收件箱/模型/OpenViking），保存生效。
+//! 归档目录由大模型自主决策（v0.3.5 起类目树移除），不在设置页配置。
 //!
 //! v1 差异：阈值与批量上限用 −/+ 按钮（滑块无对应控件）；勾选框为自定义样式。
 
@@ -7,26 +7,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use filesift_core::config::{AppConfig, Category, InboxFolder};
+use filesift_core::config::{AppConfig, InboxFolder};
 use filesift_core::libindex::IndexStatus;
 use gpui::{
     AppContext as _,
     ClickEvent, Context, Div, Entity, FontWeight, PathPromptOptions, Window, div, prelude::*, px,
-    rgb,
 };
 
 use crate::state::AppState;
 use crate::text_input::TextInput;
 use crate::theme;
-
-/// 类目编辑节点（带稳定 id：改名不丢输入框；name 为最近一次已知值）。
-#[derive(Clone)]
-struct EditNode {
-    id: u32,
-    depth: usize,
-    name: String,
-    children: Vec<EditNode>,
-}
 
 pub struct SettingsView {
     state: Entity<AppState>,
@@ -34,9 +24,7 @@ pub struct SettingsView {
     /// 收件箱行 id（与 draft.inbox_folders 一一对应）。
     inbox_ids: Vec<u32>,
     next_id: u32,
-    /// 类目编辑树（id 键控输入框）。
-    cat_nodes: Vec<EditNode>,
-    /// 文本输入框：键 = 用途标识（"library_root"、"model_endpoint"…、收件箱/类目节点 id）。
+    /// 文本输入框：键 = 用途标识（"library_root"、"model_endpoint"…、收件箱节点 id）。
     inputs: HashMap<String, Entity<TextInput>>,
     testing: bool,
     test_result: Option<(bool, String)>,
@@ -53,15 +41,12 @@ impl SettingsView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let draft = state.read(cx).config.clone();
         let inbox_ids: Vec<u32> = (0..draft.inbox_folders.len()).map(|i| i as u32).collect();
-        let mut cat_nodes = Vec::new();
-        let mut next_id = draft.inbox_folders.len() as u32 + 1;
-        build_nodes(&draft.categories, 0, &mut cat_nodes, &mut next_id);
+        let next_id = draft.inbox_folders.len() as u32 + 1;
         let mut this = Self {
             state,
             draft,
             inbox_ids,
             next_id,
-            cat_nodes,
             inputs: HashMap::new(),
             testing: false,
             test_result: None,
@@ -166,19 +151,6 @@ impl SettingsView {
             "留空则不鉴权",
             self.draft.openviking.api_key.clone(),
         );
-        // 类目节点（名称取节点自身，add_category 时会直接建好输入框）。
-        fn walk(this: &mut SettingsView, nodes: &[EditNode], cx: &mut Context<SettingsView>) {
-            for n in nodes {
-                if !this.inputs.contains_key(&n.id.to_string()) {
-                    let e = cx.new(|inner_cx| TextInput::new("类目名称".into(), Rc::new(|_| {}), inner_cx));
-                    e.update(cx, |i, cx| i.set_value(n.name.clone().into(), cx));
-                    this.inputs.insert(n.id.to_string(), e);
-                }
-                walk(this, &n.children, cx);
-            }
-        }
-        let nodes = self.cat_nodes.clone();
-        walk(self, &nodes, cx);
     }
 
     /// 读取所有输入框当前值回草稿。
@@ -199,23 +171,6 @@ impl SettingsView {
         self.draft.model.api_key = read(&self.inputs, "model_key");
         self.draft.openviking.base_url = read(&self.inputs, "ov_base");
         self.draft.openviking.api_key = read(&self.inputs, "ov_key");
-        fn fill(
-            inputs: &HashMap<String, Entity<TextInput>>,
-            nodes: &mut [EditNode],
-            tree: &mut [Category],
-            cx: &mut Context<SettingsView>,
-        ) {
-            for (n, c) in nodes.iter_mut().zip(tree.iter_mut()) {
-                let v = inputs
-                    .get(&n.id.to_string())
-                    .map(|e| e.read(cx).value().to_string())
-                    .unwrap_or_default();
-                n.name = v.clone();
-                c.name = v;
-                fill(inputs, &mut n.children, &mut c.children, cx);
-            }
-        }
-        fill(&self.inputs, &mut self.cat_nodes, &mut self.draft.categories, cx);
     }
 
     /// 选择文件夹（原生对话框）：add_inbox=false 设库根，true 追加收件箱。
@@ -264,60 +219,6 @@ impl SettingsView {
             self.inputs.remove(&id.to_string());
             cx.notify();
         }
-    }
-
-    fn add_category(&mut self, parent: Option<u32>, cx: &mut Context<Self>) {
-        let id = self.next_id;
-        self.next_id += 1;
-        let node = EditNode {
-            id,
-            depth: 0,
-            name: "新类目".to_string(),
-            children: Vec::new(),
-        };
-        fn insert(nodes: &mut Vec<EditNode>, pid: u32, node: EditNode) -> bool {
-            for n in nodes.iter_mut() {
-                if n.id == pid {
-                    n.children.push(node);
-                    return true;
-                }
-                if insert(&mut n.children, pid, node.clone()) {
-                    return true;
-                }
-            }
-            false
-        }
-        match parent {
-            None => self.cat_nodes.push(node),
-            Some(pid) => {
-                insert(&mut self.cat_nodes, pid, node);
-            }
-        }
-        fn fix(nodes: &mut Vec<EditNode>, d: usize) {
-            for n in nodes.iter_mut() {
-                n.depth = d;
-                fix(&mut n.children, d + 1);
-            }
-        }
-        fix(&mut self.cat_nodes, 0);
-        self.inputs.insert(
-            id.to_string(),
-            cx.new(|inner_cx| TextInput::new("类目名称".into(), Rc::new(|_| {}), inner_cx)),
-        );
-        cx.notify();
-    }
-
-    fn remove_category(&mut self, id: u32, cx: &mut Context<Self>) {
-        fn remove(nodes: &mut Vec<EditNode>, id: u32) -> bool {
-            if let Some(pos) = nodes.iter().position(|n| n.id == id) {
-                nodes.remove(pos);
-                return true;
-            }
-            nodes.iter_mut().any(|n| remove(&mut n.children, id))
-        }
-        remove(&mut self.cat_nodes, id);
-        self.inputs.remove(&id.to_string());
-        cx.notify();
     }
 
     fn test_model(&mut self, cx: &mut Context<Self>) {
@@ -528,31 +429,6 @@ impl SettingsView {
         }
         d
     }
-
-    fn render_cat_nodes(&mut self, nodes: &[EditNode], cx: &mut Context<Self>) -> Div {
-        let mut col = div().w_full().flex().flex_col();
-        for n in nodes {
-            let id = n.id;
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_1()
-                .ml(px(n.depth as f32 * 24.0));
-            row = row.child(self.input(&id.to_string()));
-            row = row.child(ghost_button("＋ 子级", {
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.add_category(Some(id), cx))
-            }));
-            row = row.child(ghost_button_danger("删除", {
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_category(id, cx))
-            }));
-            col = col.child(row);
-            if !n.children.is_empty() {
-                col = col.child(self.render_cat_nodes(&n.children, cx));
-            }
-        }
-        col
-    }
 }
 
 impl Render for SettingsView {
@@ -592,7 +468,7 @@ impl Render for SettingsView {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.pick_dir(cx, false)),
                     )),
             )
-            .child(hint("分类归档的文件都会放进这个目录下的类目子目录。"));
+            .child(hint("归档目录由大模型自主决策（可含子目录），目录不存在时自动在库根下创建。"));
         root = root.child(self.render_card("库根目录", lib_body));
 
         // ---- 监视收件箱 ----
@@ -661,25 +537,6 @@ impl Render for SettingsView {
             ));
         root = root.child(self.render_card("监视收件箱", inbox_body));
 
-        // ---- 分类类目 ----
-        let mut cat_body = div().flex().flex_col();
-        let cat_nodes = self.cat_nodes.clone();
-        cat_body = cat_body.child(self.render_cat_nodes(&cat_nodes, cx));
-        cat_body = cat_body.child(
-            div()
-                .mt_1()
-                .child(ghost_button(
-                    "＋ 添加类目",
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.add_category(None, cx)),
-                )),
-        );
-        cat_body = cat_body.child(hint(if self.draft.categories.is_empty() {
-            "类目树为空：已启用自由目录模式——归档目录由 OpenViking 检索经验优先决定 \
-             （沿用相似文件所在目录），无相似参考时由大模型提议新目录；新目录直接在库根下创建，不写回类目树。"
-        } else {
-            "默认采用 PARA 结构（项目/知识/资料/归档）。大模型只会把文件归档到这棵类目树中。"
-        }));
-        root = root.child(self.render_card("分类类目", cat_body));
 
         // ---- 本地模型 ----
         let threshold = self.draft.model.auto_threshold;
@@ -792,8 +649,8 @@ impl Render for SettingsView {
                     )),
             )
             .child(hint(
-                "置信度不低于阈值的文件自动归档；模型建议的新目录与低置信结果一律进入审核队列人工确认 \
-                 （新目录经采纳后才创建；审核时也可删除文件或自定义目录）。API 密钥只存入 Windows 凭据 \
+                "置信度不低于阈值的文件自动归档（模型自主决策的目录不存在时自动创建）；低于阈值的 \
+                 结果进入审核队列人工确认（审核时可删除文件或自定义目录）。API 密钥只存入 Windows 凭据 \
                  管理器，绝不写入配置文件；本地模型（llama-swap 等）通常无需填写。",
             ));
         root = root.child(self.render_card("本地模型", model_body));
@@ -1047,21 +904,4 @@ where
         })
         .when(!on, |d| d.bg(theme::PANEL()).border_color(theme::BORDER()))
         .on_click(handler)
-}
-
-// ---- 类目树 ↔ 编辑树 ----
-
-fn build_nodes(cats: &[Category], depth: usize, out: &mut Vec<EditNode>, next_id: &mut u32) {
-    for c in cats {
-        let id = *next_id;
-        *next_id += 1;
-        let mut node = EditNode {
-            id,
-            depth,
-            name: c.name.clone(),
-            children: Vec::new(),
-        };
-        build_nodes(&c.children, depth + 1, &mut node.children, next_id);
-        out.push(node);
-    }
 }

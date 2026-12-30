@@ -1,7 +1,7 @@
-//! 串行处理队列：稳定检测 → SHA256 → 文本提取 → 规则/LLM 分类 → 分流归档。
+//! 串行处理队列：稳定检测 → SHA256 → 文本提取 → LLM 分类 → 分流归档。
 //!
 //! 本地模型 max-running=1，所有 LLM 调用都经本队列串行执行；
-//! 规则命中的文件不经过模型，快慢分流（DESIGN.md ④⑤⑥⑦）。
+//! 归档目录由模型自主决策（库内经验优先），目录不存在时自动创建。
 //! 模型不可用时文件转入 waiting_model，工作线程空闲时每 30 秒自动重试。
 
 use std::path::{Path, PathBuf};
@@ -10,11 +10,10 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::classifier::{self, ClassifyInput};
-use crate::config::{self, AppConfig};
+use crate::config::AppConfig;
 use crate::extractor;
 use crate::filer;
 use crate::openviking;
-use crate::rules;
 use crate::store::{ClassifyFields, STATUS_WAITING_MODEL, Store};
 use crate::watcher::Detected;
 use crate::activity;
@@ -194,7 +193,7 @@ pub fn process_item(
     );
 }
 
-/// 分类归档：规则先行 → LLM 分类 → 置信度分流（自动归档 / 审核队列 / 等待模型）。
+/// 分类归档：LLM 分类（目录自主决策）→ 置信度分流（自动归档 / 审核队列 / 等待模型）。
 fn classify_and_file(
     store: &Store,
     cfg: &mut AppConfig,
@@ -216,30 +215,7 @@ fn classify_and_file(
         return;
     }
 
-    // ① 规则先行：命中直接归档，不走模型。
-    if let Some(hit) = rules::apply_rules(file_name, ext, &cfg.categories) {
-        log::info!("规则命中: {file_name} → {}（{}）", hit.category, hit.reason);
-        let fields = ClassifyFields {
-            category: &hit.category,
-            tags: &[],
-            new_name: None,
-            summary: "",
-            confidence: 1.0,
-            reason: &hit.reason,
-        };
-        match archive(store, cfg, id, source_path, file_name, ext, &fields) {
-            Ok(dest) => ov_index(cfg, file_name, &dest, &hit.category, &[]),
-            Err(e) => {
-                activity::record("error", "管线", &format!("规则归档失败 {file_name}: {e}"));
-                if let Err(e2) = store.mark_error(id, &e) {
-                    log::error!("台账更新失败 {file_name}: {e2}");
-                }
-            }
-        }
-        return;
-    }
-
-    // ② LLM 分类。
+    // LLM 分类。
     // OpenViking 语义检索：分类前检索库内相似文件（失败降级为空，不阻塞）。
     let similar_hits = ov_similar_hits(cfg, excerpt);
     // 经验直投（v0.2.2）：最高分命中且得分达标、目录合法 → 其目录即目的目录。
@@ -263,7 +239,6 @@ fn classify_and_file(
         size: size.max(0) as u64,
         source_inbox: inbox,
         excerpt,
-        categories: &cfg.categories,
     };
     match classifier::classify(
         &cfg.model,
@@ -286,49 +261,26 @@ fn classify_and_file(
                 reason: &result.reason,
             };
             if result.confidence >= cfg.model.auto_threshold {
-                let is_new_category = !config::category_exists(&cfg.categories, &result.category);
-                // 经验目录来自库内真实文件：直接归档，不受新目录审核限制，也不写入类目配置。
-                let from_experience = experience_folder.is_some();
-                if is_new_category && !from_experience {
-                    // 新目录一律进审核（v0.2.5）：用户采纳后才创建目录并归档（文件留在收件箱）。
-                    match store.mark_review(id, &fields) {
-                        Ok(()) => activity::record(
+                // 高置信 → 自动归档（目录不存在时自动创建）。
+                if experience_folder.is_some() {
+                    // 经验直投：台账记录相似得分。
+                    if let Some(score) = similar_hits.first().map(|h| h.score) {
+                        activity::record(
                             "info",
-                            "审核",
+                            "管线",
                             &format!(
-                                "新目录建议，进审核队列: {file_name} → {}（模型建议新目录）",
-                                result.category
+                                "经验直投: {file_name} → {}（相似得分 {:.2}）",
+                                result.category, score
                             ),
-                        ),
-                        Err(e) => {
-                            activity::record("error", "审核", &format!("写入审核队列失败 {file_name}: {e}"));
-                            if let Err(e2) = store.mark_error(id, &e) {
-                                log::error!("台账更新失败 {file_name}: {e2}");
-                            }
-                        }
+                        );
                     }
-                } else {
-                    // 高置信 → 自动归档（经验直投或已有类目）。
-                    if from_experience {
-                        // 经验目录是库内真实目录：不建类、不写配置，直接归档。
-                        if let Some(score) = similar_hits.first().map(|h| h.score) {
-                            activity::record(
-                                "info",
-                                "管线",
-                                &format!(
-                                    "经验直投: {file_name} → {}（相似得分 {:.2}）",
-                                    result.category, score
-                                ),
-                            );
-                        }
-                    }
-                    match archive(store, cfg, id, source_path, file_name, ext, &fields) {
-                        Ok(dest) => ov_index(cfg, file_name, &dest, &result.category, &result.tags),
-                        Err(e) => {
-                            activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
-                            if let Err(e2) = store.mark_error(id, &e) {
-                                log::error!("台账更新失败 {file_name}: {e2}");
-                            }
+                }
+                match archive(store, cfg, id, source_path, file_name, ext, &fields) {
+                    Ok(dest) => ov_index(cfg, file_name, &dest, &result.category, &result.tags),
+                    Err(e) => {
+                        activity::record("error", "管线", &format!("自动归档失败 {file_name}: {e}"));
+                        if let Err(e2) = store.mark_error(id, &e) {
+                            log::error!("台账更新失败 {file_name}: {e2}");
                         }
                     }
                 }
@@ -586,30 +538,6 @@ mod tests {
         assert!(category_dir("  ", "10-项目").is_err());
     }
 
-    #[test]
-    fn process_rules_hit_archives_without_model() {
-        // .exe → 安装包规则命中 → 直接归档（模型端点连不上也不影响）。
-        let dir = TempDir::new().unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let src = dir.path().join("setup-tool.exe");
-        std::fs::write(&src, b"MZ\x90\x00fake").unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let mut cfg = test_cfg(&root);
-
-        process_item(&detected(&src.to_string_lossy(), &root), &mut cfg, &store);
-
-        let rec = store.recent(1).unwrap().remove(0);
-        assert_eq!(rec.status, STATUS_ARCHIVED);
-        assert_eq!(rec.category, "30-资料/安装包");
-        assert!(rec.reason.contains("安装包规则"));
-        assert!(!src.exists(), "源文件应已被移走");
-        let dest = Path::new(rec.dest_path.as_deref().unwrap());
-        assert!(dest.exists());
-        assert_eq!(
-            dest.parent().unwrap(),
-            Path::new(&root).join("30-资料").join("安装包")
-        );
-    }
 
     #[test]
     fn process_text_file_waits_model_when_offline() {
@@ -728,7 +656,11 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&root);
 
-        // 1) 规则命中 → archived。
+        // 1) 模型高置信 → archived。
+        let (endpoint, model_h) = mock_model_server(&chat_response(
+            r#"{"category": "工具/脚本", "tags": ["脚本"], "new_name": null, "summary": "汇总", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        cfg.model.endpoint = endpoint;
         let exe = dir.path().join("tool.exe");
         std::fs::write(&exe, b"MZ").unwrap();
         process_item(&detected(&exe.to_string_lossy(), &root), &mut cfg, &store);
@@ -741,9 +673,12 @@ mod tests {
         process_item(&detected(&txt.to_string_lossy(), &root), &mut bad_cfg, &store);
 
         // 3) 模型离线 → waiting_model。
+        let mut off_cfg = cfg.clone();
+        off_cfg.model.endpoint = "http://127.0.0.1:1".to_string();
         let txt2 = dir.path().join("y.txt");
         std::fs::write(&txt2, "y").unwrap();
-        process_item(&detected(&txt2.to_string_lossy(), &root), &mut cfg, &store);
+        process_item(&detected(&txt2.to_string_lossy(), &root), &mut off_cfg, &store);
+        model_h.join().unwrap();
 
         let counts = store.counts().unwrap();
         assert_eq!(counts.archived, 1);
@@ -825,9 +760,9 @@ mod tests {
         )
     }
 
-    /// 新目录一律进审核（v0.2.5）：高置信也不自动建类，文件留在收件箱等用户采纳。
+    /// 高置信 + 新目录（v0.3.5 起）：直接归档，目录不存在时自动创建。
     #[test]
-    fn new_category_goes_review_even_high_confidence() {
+    fn high_confidence_new_folder_auto_archives() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -860,16 +795,22 @@ mod tests {
             &inbox_dir.path().to_string_lossy(),
         );
         h.join().unwrap();
-        // 类目未创建，文件进审核队列并留在收件箱。
-        assert!(!config::category_exists(&cfg.categories, "20-知识/量子计算"));
+        // 目录自动创建，文件已归档移动。
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_REVIEW);
-        assert!(file.exists());
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "20-知识/量子计算");
+        assert!(!file.exists());
+        assert!(lib
+            .path()
+            .join("20-知识")
+            .join("量子计算")
+            .join("report.txt")
+            .exists());
     }
 
-    /// 自由目录模式（类目树留空）：模型建议的新目录进审核队列，不写类目配置，文件留在收件箱。
+    /// 模型自主决策目录（v0.3.5 起）：无相似参考时自拟新目录，高置信直接归档并自动建目录。
     #[test]
-    fn free_mode_new_folder_goes_review_without_config_write() {
+    fn model_decides_folder_auto_creates() {
         let lib = TempDir::new().unwrap();
         let inbox_dir = TempDir::new().unwrap();
         let file = inbox_dir.path().join("report.txt");
@@ -879,7 +820,6 @@ mod tests {
         ));
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = endpoint;
-        cfg.categories = Vec::new();
         let store = Store::open_in_memory().unwrap();
         let id = store
             .insert_new(
@@ -903,18 +843,21 @@ mod tests {
             &inbox_dir.path().to_string_lossy(),
         );
         let req = h.join().unwrap();
-        // 提示词进入自由目录模式分支（无类目树、经验优先）。
-        assert!(req.contains("未设置类目树"));
-        // 新目录进审核队列：文件留在收件箱、库根未建目录、类目配置保持为空。
+        // 提示词进入自主决策分支。
+        assert!(req.contains("由你自主决定"));
+        // 高置信 → 直接归档，目录自动创建。
         let rec = store.get(id).unwrap().unwrap();
-        assert_eq!(rec.status, STATUS_REVIEW);
+        assert_eq!(rec.status, STATUS_ARCHIVED);
         assert_eq!(rec.category, "量子计算笔记");
-        assert!(file.exists());
-        assert!(!lib.path().join("量子计算笔记").exists());
-        assert!(cfg.categories.is_empty());
+        assert!(!file.exists());
+        assert!(lib
+            .path()
+            .join("量子计算笔记")
+            .join("report.txt")
+            .exists());
     }
 
-    /// 自由目录模式 + 经验直投：相似命中 ≥0.5 硬覆盖目录，直接归档不进审核。
+    /// 经验直投：相似命中 ≥0.5 硬覆盖目录，直接归档不进审核。
     #[test]
     fn free_mode_experience_direct_archive() {
         let lib = TempDir::new().unwrap();
@@ -928,7 +871,6 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut cfg = test_cfg(&lib.path().to_string_lossy());
         cfg.model.endpoint = model_endpoint;
-        cfg.categories = Vec::new();
         cfg.openviking.assist_classification = true;
         cfg.openviking.base_url = ov_base;
         let id = store
@@ -955,7 +897,7 @@ mod tests {
         model_h.join().unwrap();
         let (mcp_calls, uploads) = ov_h.join().unwrap();
         let rec = store.get(id).unwrap().unwrap();
-        // 经验目录硬覆盖模型类目，直接归档（不进审核），类目配置保持为空。
+        // 经验目录硬覆盖模型目录，直接归档（不进审核）。
         assert_eq!(rec.status, STATUS_ARCHIVED);
         assert_eq!(rec.category, "20-知识/技术文章");
         assert!(lib
@@ -964,7 +906,6 @@ mod tests {
             .join("技术文章")
             .join("report.txt")
             .exists());
-        assert!(cfg.categories.is_empty());
         assert_eq!(mcp_calls, 2);
         assert_eq!(uploads, 1);
     }
@@ -1141,7 +1082,7 @@ mod tests {
         let model_request = model_h.join().unwrap();
         let (mcp_calls, uploads) = ov_h.join().unwrap();
         // 无注入块（检索失败），但归档照常、索引不受影响。
-        assert!(!model_request.contains("库内相似文件"));
+        assert!(!model_request.contains("## 库内相似文件"));
         let rec = store.get(id).unwrap().unwrap();
         assert_eq!(rec.status, STATUS_ARCHIVED);
         assert_eq!(mcp_calls, 2);
@@ -1234,8 +1175,8 @@ mod tests {
         );
         assert_eq!(mcp_calls, 2);
         assert_eq!(uploads, 1);
-        // 模型的类目未被创建（覆盖生效；经验直投直接归档）。
-        assert!(!crate::config::category_exists(&cfg.categories, "10-项目/别的类目"));
+        // 模型自拟的目录未被创建（覆盖生效；经验直投直接归档）。
+        assert!(!lib.path().join("10-项目").join("别的类目").exists());
     }
 
     #[test]

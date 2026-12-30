@@ -85,26 +85,25 @@ pub fn list_review_queue(
 
 /// 审核采纳时的目录决策（纯函数，便于测试）。
 ///
-/// 返回（目的目录、是否新建、是否写类目配置）：目录已在类目树中原样使用；
-/// 否则 sanitize 校验后新建。自由目录模式（类目树为空）新建目录不写配置，
-/// 由归档在库根下直接创建。
-fn resolve_review_folder(
-    categories: &[config::Category],
-    wanted: &str,
-) -> Result<(String, bool, bool), String> {
-    if config::category_exists(categories, wanted) {
-        return Ok((wanted.to_string(), false, false));
-    }
+/// 返回（目的目录、是否需新建）：目录路径 sanitize 校验；目录在磁盘上
+/// 不存在时由归档在库根下自动创建（v0.3.5 起类目树移除，目录不写回配置）。
+fn resolve_review_folder(library_root: &str, wanted: &str) -> Result<(String, bool), String> {
     let sanitized = config::sanitize_category_path(wanted).ok_or_else(|| {
-        format!("类目路径不合法（最多两级，不含 \\ / : * ? \" < > |）: {wanted}")
+        format!("目录路径不合法（最多两级，不含 \\ / : * ? \" < > |）: {wanted}")
     })?;
-    Ok((sanitized, true, !categories.is_empty()))
+    let root = library_root.trim();
+    let created = if root.is_empty() {
+        true
+    } else {
+        !Path::new(&queue::category_dir(root, &sanitized)?).exists()
+    };
+    Ok((sanitized, created))
 }
 
-/// 采纳审核建议：按台账中的建议归档，可覆写类目与文件名。
+/// 采纳审核建议：按台账中的建议归档，可覆写目录与文件名。
 ///
-/// 类目不存在时视为模型的新类目建议：sanitize 校验后创建；类目树模式
-/// 持久化并热更新工作线程，自由目录模式（树为空）只建磁盘目录。
+/// 目录路径 sanitize 校验；目录不存在时归档在库根下自动创建
+///（v0.3.5 起类目树移除，目录不写回配置）。
 pub fn approve_review(
     pipeline: &Pipeline,
     id: i64,
@@ -123,37 +122,20 @@ pub fn approve_review(
         .filter(|c| !c.trim().is_empty())
         .unwrap_or(rec.category.clone());
     let (cfg, folder) = {
-        let mut guard = pipeline
+        let guard = pipeline
             .cfg
             .lock()
             .map_err(|e| format!("配置锁竞争: {e}"))?;
-        let (folder, created, persist) = resolve_review_folder(&guard.categories, &wanted)?;
-        if created && persist {
-            config::ensure_category_path(&mut guard.categories, &folder);
-        }
-        let snapshot = guard.clone();
+        let (folder, created) = resolve_review_folder(&guard.library_root, &wanted)?;
         if created {
-            if persist {
-                // 锁外持久化 + 热更新工作线程（新类目进入后续分类的提示词）。
-                config::save_cfg(&config::config_file_path()?, &snapshot)?;
-                activity::record(
-                    "info",
-                    "审核",
-                    &format!("新建类目: {folder}（审核采纳 {}）", rec.source_name),
-                );
-                let _ = pipeline
-                    .tx_cmd
-                    .send(PipelineCmd::Reconfigure(snapshot.clone()));
-            } else {
-                // 自由目录模式：不写类目配置，目录由归档在库根下直接创建。
-                activity::record(
-                    "info",
-                    "审核",
-                    &format!("新建目录: {folder}（审核采纳 {}）", rec.source_name),
-                );
-            }
+            // 目录不存在：归档时将在库根下自动创建。
+            activity::record(
+                "info",
+                "审核",
+                &format!("新建目录: {folder}（审核采纳 {}）", rec.source_name),
+            );
         }
-        (snapshot, folder)
+        (guard.clone(), folder)
     };
     let category = folder;
     let dest_dir = queue::category_dir(&cfg.library_root, &category)?;
@@ -439,8 +421,6 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::config::AppConfig;
-
     use super::{list_folder, normalize_tags, read_text_preview, resolve_review_folder};
 
     use super::delete_review_record;
@@ -486,32 +466,26 @@ mod tests {
     }
 
     #[test]
-    fn resolve_review_folder_tree_mode_new_persists() {
-        let tree = AppConfig::default().categories;
-        let (folder, created, persist) =
-            resolve_review_folder(&tree, "20-知识/量子计算").unwrap();
+    fn resolve_review_folder_missing_dir_created() {
+        let dir = TempDir::new().unwrap();
+        let (folder, created) =
+            resolve_review_folder(&dir_str(&dir), "20-知识/量子计算").unwrap();
         assert_eq!(folder, "20-知识/量子计算");
-        assert!(created && persist);
+        assert!(created);
     }
 
     #[test]
-    fn resolve_review_folder_existing_path_no_write() {
-        let tree = AppConfig::default().categories;
-        let (folder, created, persist) = resolve_review_folder(&tree, "20-知识").unwrap();
+    fn resolve_review_folder_existing_dir_not_created() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("20-知识")).unwrap();
+        let (folder, created) = resolve_review_folder(&dir_str(&dir), "20-知识").unwrap();
         assert_eq!(folder, "20-知识");
-        assert!(!created && !persist);
-    }
-
-    #[test]
-    fn resolve_review_folder_free_mode_no_persist() {
-        let (folder, created, persist) = resolve_review_folder(&[], "量子计算笔记").unwrap();
-        assert_eq!(folder, "量子计算笔记");
-        assert!(created && !persist);
+        assert!(!created);
     }
 
     #[test]
     fn resolve_review_folder_invalid_path_errors() {
-        assert!(resolve_review_folder(&[], "一级/二级/三级").is_err());
+        assert!(resolve_review_folder("", "一级/二级/三级").is_err());
     }
 
     fn dir_str(dir: &TempDir) -> String {

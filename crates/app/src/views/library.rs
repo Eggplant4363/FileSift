@@ -1,16 +1,16 @@
-//! 文件库视图：移植旧前端 LibraryView.svelte + CategoryTree.svelte。
+//! 文件库视图：移植旧前端 LibraryView.svelte。
 //!
-//! 三栏布局：分类目录（250px）/ 文件列表（弹性）/ 详情（340px）。
+//! 三栏布局：目录树（250px，读库根下真实目录）/ 文件列表（弹性）/ 详情（340px）。
 //! 阻塞命令（list_folder、read_text_preview）放到后台执行器运行，
 //! 结果回主线程写入视图；另起 5 秒定时任务监视库根目录变化
 //! （对应旧前端 $effect 对配置的响应）。
 
 use std::time::Duration;
 
-use filesift_core::{commands::FileEntry, config::Category};
+use filesift_core::commands::FileEntry;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, Render, ScrollHandle, Window,
-    div, prelude::*, px, rgb,
+    div, prelude::*, px,
 };
 
 use crate::state::AppState;
@@ -44,7 +44,7 @@ pub struct LibraryView {
     preview_note: String,
     error: String,
     loading: bool,
-    /// 类目树展开的键（类目路径以 "\" 连接，对应 CategoryTree 的 expanded）。
+    /// 目录树展开的键（目录路径以 "\" 连接）。
     expanded: Vec<String>,
     /// 最近一次加载所用的库根（轮询比对用）。
     loaded_root: String,
@@ -295,7 +295,6 @@ impl LibraryView {
     /// 左栏：分类目录（对应 LibraryView 的 .tree-pane + CategoryTree）。
     fn render_tree_pane(&self, cx: &Context<Self>) -> impl IntoElement {
         let root_ok = !self.state.read(cx).config.library_root.trim().is_empty();
-        let categories = self.state.read(cx).config.categories.clone();
         let active_root = self.active_path.is_empty();
 
         let mut pane = div()
@@ -317,7 +316,7 @@ impl LibraryView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::MUTED())
                     .mb_2()
-                    .child("分类目录"),
+                    .child("目录"),
             );
 
         // 「📁 库根目录」按钮（active 高亮；边框用 PANEL 色模拟透明）。
@@ -348,28 +347,39 @@ impl LibraryView {
                 .on_click(cx.listener(|this, _, _, cx| this.select_path(Vec::new(), cx))),
         );
 
-        // 类目树（库根未配置时不显示，见任务规格）。
-        if root_ok && !categories.is_empty() {
-            pane = pane.child(self.render_tree_nodes(&categories, &[], cx));
+        // 目录树（读库根下真实目录；库根未配置时不显示）。
+        if root_ok {
+            pane = pane.child(self.render_tree_nodes(&[], cx));
         }
         pane
     }
 
-    /// 类目树递归渲染（对应 CategoryTree.svelte）：▸/▾ 展开收起、点击选中、
-    /// active 路径高亮；Svelte 样式无缩进，子节点与父节点同层对齐。
-    fn render_tree_nodes(
-        &self,
-        categories: &[Category],
-        parent: &[String],
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    /// 目录树递归渲染（读库根下真实目录，v0.3.5 起类目树移除）：
+    /// ▸/▾ 展开收起、点击选中、active 路径高亮；子目录展开时才扫盘。
+    fn render_tree_nodes(&self, parent: &[String], cx: &Context<Self>) -> AnyElement {
+        let root = self.state.read(cx).config.library_root.clone();
+        let base = join_library_path(&root, parent);
+        let mut dirs: Vec<(String, String)> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&base) {
+            for entry in rd.flatten() {
+                if entry.path().is_dir() {
+                    dirs.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.path().to_string_lossy().into_owned(),
+                    ));
+                }
+            }
+        }
+        dirs.sort();
         let mut col = div().flex().flex_col();
-        for cat in categories {
-            let mut path = parent.to_vec();
-            path.push(cat.name.clone());
-            let key = path.join("\\");
-            let has_kids = !cat.children.is_empty();
-            let active = path == self.active_path;
+        for (name, path) in dirs {
+            let mut seg = parent.to_vec();
+            seg.push(name.clone());
+            let key = seg.join("\\");
+            let has_kids = std::fs::read_dir(&path)
+                .map(|mut rd| rd.any(|e| e.map(|e| e.path().is_dir()).unwrap_or(false)))
+                .unwrap_or(false);
+            let active = seg == self.active_path;
             let expanded = self.expanded.iter().any(|k| *k == key);
 
             let mut row = div()
@@ -378,7 +388,7 @@ impl LibraryView {
                 .rounded(px(theme::RADIUS_SM))
                 .when(active, |d| d.bg(theme::ACCENT_WEAK()));
 
-            // 展开箭头：只切换展开收起，不选中节点（对应 stopPropagation）。
+            // 展开箭头：只切换展开收起，不选中节点。
             if has_kids {
                 let key2 = key.clone();
                 row = row.child(
@@ -403,8 +413,8 @@ impl LibraryView {
                 row = row.child(div().w(px(22.)));
             }
 
-            // 节点标签：点击选中该类目路径。
-            let node_path = path.clone();
+            // 节点标签：点击选中该目录路径。
+            let node_path = seg.clone();
             row = row.child(
                 div()
                     .id(format!("lib-tree-node-{key}"))
@@ -414,7 +424,7 @@ impl LibraryView {
                     .px_1p5()
                     .py(px(5.))
                     .cursor_pointer()
-                    .child(cat.name.clone())
+                    .child(name.clone())
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.select_path(node_path.clone(), cx)),
                     ),
@@ -422,7 +432,7 @@ impl LibraryView {
 
             col = col.child(row);
             if has_kids && expanded {
-                col = col.child(self.render_tree_nodes(&cat.children, &path, cx));
+                col = col.child(self.render_tree_nodes(&seg, cx));
             }
         }
         col.into_any()
@@ -697,7 +707,7 @@ impl Render for LibraryView {
             .p_3()
             .gap_3()
             .child(
-                // 左：分类目录
+                // 左：目录树
                 self.render_tree_pane(cx),
             )
             .child(self.render_list_pane(cx))
