@@ -5,7 +5,7 @@
 //! 经 gpui observe_keystrokes 全局观察器实现（焦点无关）；输入框聚焦时
 //! Enter 仅标签输入框让位、Esc 仅失焦、Delete 不触发删除。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +41,8 @@ pub struct ReviewView {
     action_error: String,
     loading: bool,
     busy: bool,
+    /// Card ids currently being reclassified in the background (independent state per card, doesn't occupy global busy).
+    reclassifying: HashSet<i64>,
     /// 等待二次确认删除的卡片 id。
     confirm_delete: Option<i64>,
     /// 快捷键观察器订阅（保持存活：drop 即退订）。
@@ -73,6 +75,7 @@ impl ReviewView {
             action_error: String::new(),
             loading: false,
             busy: false,
+            reclassifying: HashSet::new(),
             confirm_delete: None,
             _shortcut_sub: shortcut_sub,
         };
@@ -229,7 +232,7 @@ impl ReviewView {
 
     /// 采纳一张卡片：按编辑草稿的当前值归档（空名称 = 保留原名）。
     fn approve_card(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.reclassifying.contains(&r.id) {
             return;
         }
         let (category, new_name, tags) = self.current_fields(cx, r);
@@ -243,24 +246,39 @@ impl ReviewView {
         );
     }
 
-    /// 重新分类：重跑模型流程（重新提取 + 分类 + 分流路由）。
+    /// 重新分类：后台重跑模型流程（重新提取 + 分类 + 分流路由）。
+    /// 每卡片独立状态：不占全局 busy，模型重跑期间页面其它操作不被阻塞。
     fn reclassify_card(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
-        if self.busy {
+        let id = r.id;
+        if self.reclassifying.contains(&id) {
             return;
         }
-        let id = r.id;
-        self.run_action(
-            cx,
-            move |pipeline| {
-                filesift_core::commands::reclassify_review(&pipeline, id).map(|_| "已重新分类".to_string())
-            },
-            id,
-        );
+        self.reclassifying.insert(id);
+        self.action_error = String::new();
+        let state = self.state.clone();
+        let entity = cx.entity();
+        cx.spawn(async move |_weak, cx| {
+            let pipeline = cx.update(|cx| state.read(cx).pipeline.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { filesift_core::commands::reclassify_review(&pipeline, id) })
+                .await;
+            cx.update(|cx| {
+                entity.update(cx, |this, cx| {
+                    this.reclassifying.remove(&id);
+                    if let Err(e) = result {
+                        this.action_error = e;
+                    }
+                    this.load(cx);
+                })
+            });
+        })
+        .detach();
     }
 
     /// 删除文件（移入回收站）：二次确认。
     fn delete_card(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.reclassifying.contains(&r.id) {
             return;
         }
         if self.confirm_delete != Some(r.id) {
@@ -475,6 +493,7 @@ impl ReviewView {
         let low_conf = r.confidence < threshold;
         let confirming = self.confirm_delete == Some(id);
         let busy = self.busy;
+        let reclass = self.reclassifying.contains(&id);
 
         // 标签 chips
         let mut tags_row = div().flex().flex_wrap().items_center().gap_1().flex_1();
@@ -647,7 +666,7 @@ impl ReviewView {
                         .text_color(theme::PANEL())
                         .cursor_pointer()
                         .text_size(px(13.0))
-                        .when(busy, |d| d.opacity(0.5))
+                        .when(busy || reclass, |d| d.opacity(0.5))
                         .child("✓ 采纳")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(rec) = this.cards.iter().find(|r| r.id == id).cloned() {
@@ -665,8 +684,12 @@ impl ReviewView {
                         .border_color(theme::BORDER())
                         .cursor_pointer()
                         .text_size(px(13.0))
-                        .when(busy, |d| d.opacity(0.5))
-                        .child("↻ 重新分类")
+                        .when(busy || reclass, |d| d.opacity(0.5))
+                        .child(if reclass {
+                            "↻ 重新分类中…".to_string()
+                        } else {
+                            "↻ 重新分类".to_string()
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(rec) = this.cards.iter().find(|r| r.id == id).cloned() {
                                 this.reclassify_card(&rec, cx);
@@ -684,7 +707,7 @@ impl ReviewView {
                         .text_color(theme::DANGER())
                         .cursor_pointer()
                         .text_size(px(13.0))
-                        .when(busy, |d| d.opacity(0.5))
+                        .when(busy || reclass, |d| d.opacity(0.5))
                         .child(if confirming {
                             "确认删除？".to_string()
                         } else {
