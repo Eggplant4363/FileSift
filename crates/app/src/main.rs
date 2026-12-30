@@ -371,9 +371,11 @@ impl Render for Shell {
                         move |ev: &gpui::ScrollEvent, w: &mut gpui::Window, _| {
                             let delta: f32 = ev.delta.pixel_delta(w.line_height()).y.into();
                             let cur = off_cell.get();
-                            let viewport: f32 = (w.bounds().size.height - px(62.0)).into();
+                            // CONTENT_BOTTOM 由各视图根节点在 prepaint 时写入，坐标含当前偏移 cur
+                            // 与底部内边距 20：真实可滚上限 = bottom - cur - 窗口高。
                             let bottom = f32::from_bits(CONTENT_BOTTOM.load(Ordering::Relaxed));
-                            let max = (bottom - viewport).max(0.0);
+                            let window_h: f32 = w.bounds().size.height.into();
+                            let max = (bottom - cur - window_h).max(0.0);
                             let next = (cur + delta).clamp(-max, 0.0);
                             if next != cur {
                                 off_cell.set(next);
