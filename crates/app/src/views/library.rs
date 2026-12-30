@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use filesift_core::{commands::FileEntry, config::Category};
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, Render, Window,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, Render, ScrollHandle, Window,
     div, prelude::*, px, rgb,
 };
 
@@ -48,6 +48,10 @@ pub struct LibraryView {
     expanded: Vec<String>,
     /// 最近一次加载所用的库根（轮询比对用）。
     loaded_root: String,
+    tree_scroll: ScrollHandle,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+    preview_scroll: ScrollHandle,
 }
 
 impl LibraryView {
@@ -64,6 +68,10 @@ impl LibraryView {
             loading: false,
             expanded: Vec::new(),
             loaded_root: String::new(),
+            tree_scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
         };
         // 初始加载（对应旧前端 $effect：库根 + 当前类目路径拼出当前目录）。
         let root = state.read(cx).config.library_root.clone();
@@ -302,6 +310,7 @@ impl LibraryView {
             .rounded(px(theme::RADIUS))
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.tree_scroll)
             .child(
                 div()
                     .text_size(px(14.))
@@ -479,7 +488,7 @@ impl LibraryView {
         }
 
         // 文件列表（可滚动）。
-        let mut list = div().id("lib-list").flex_1().overflow_y_scroll();
+        let mut list = div().id("lib-list").flex_1().overflow_y_scroll().track_scroll(&self.list_scroll);
         // 表头行（Svelte 为 sticky，GPUI 无 sticky，改为普通首行）。
         list = list.child(
             div()
@@ -574,6 +583,7 @@ impl LibraryView {
             .rounded(px(theme::RADIUS))
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
             .child(
                 div()
                     .text_size(px(14.))
@@ -641,6 +651,7 @@ impl LibraryView {
                                     .font_family("Consolas")
                                     .max_h(px(320.))
                                     .overflow_y_scroll()
+                                    .track_scroll(&self.preview_scroll)
                                     .child(text.clone()),
                             );
                     }

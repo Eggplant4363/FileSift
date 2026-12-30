@@ -801,7 +801,13 @@ impl Render for ReviewView {
         let options = self.category_options(cx);
         let busy = self.busy;
 
-        let mut root = div().w_full().flex().flex_col().px_4().py_5();
+        let mut root = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_5()
+            .on_children_prepainted(crate::store_content_bottom);
 
         // 头部：标题 + 提示 + 全部采纳 + 刷新
         let mut head = div().w_full().flex().items_center().gap_3().mb_3();

@@ -129,7 +129,8 @@ impl Render for LogView {
             .max_w(px(960.))
             .mx_auto()
             .my_6()
-            .px_4();
+            .px_4()
+            .on_children_prepainted(crate::store_content_bottom);
 
         // 头部：标题 + 说明 + 级别过滤 + 刷新。
         let refresh_listener = cx.listener(|this, _, _, cx| this.refresh(cx));

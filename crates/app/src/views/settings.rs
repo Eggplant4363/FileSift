@@ -557,7 +557,13 @@ impl Render for SettingsView {
         // 自增 id 会在 hover 重渲染后失配，导致按钮点击不生效）。
         UI_ID.store(0, std::sync::atomic::Ordering::Relaxed);
 
-        let mut root = div().w_full().flex().flex_col().px_4().py_5();
+        let mut root = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_5()
+            .on_children_prepainted(crate::store_content_bottom);
         root = root.child(
             div()
                 .text_size(px(17.0))

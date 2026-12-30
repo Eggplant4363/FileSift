@@ -6,10 +6,28 @@ mod theme;
 mod text_input;
 mod views;
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Entity, FontWeight, Pixels, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
 };
+
+/// 当前视图内容总高度（px，f32 位模式）：由各视图根节点的 children 探针写入，
+/// 供手动滚动钳制（gpui 0.3.0 的 div overflow 自动测量在本布局链下失效）。
+pub static CONTENT_BOTTOM: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+
+/// 把根节点 children 的并集底边（含底部内边距）写入 CONTENT_BOTTOM。
+pub fn store_content_bottom(bs: Vec<Bounds<Pixels>>, _: &mut Window, _: &mut App) {
+    let b = bs
+        .iter()
+        .map(|x| f32::from(x.origin.y) + f32::from(x.size.height))
+        .fold(0.0f32, f32::max)
+        + 20.0;
+    CONTENT_BOTTOM.store(b.to_bits(), Ordering::Relaxed);
+}
 use gpui_platform::application;
 use state::{AppState, View, start_status_polling};
 
@@ -20,6 +38,7 @@ struct Shell {
     review: Option<Entity<views::review::ReviewView>>,
     log: Option<Entity<views::log::LogView>>,
     settings: Option<Entity<views::settings::SettingsView>>,
+    scroll_off: Rc<Cell<f32>>,
 }
 
 impl Shell {
@@ -35,12 +54,15 @@ impl Shell {
             review: None,
             log: None,
             settings: None,
+            scroll_off: Rc::new(Cell::new(0.0)),
         }
     }
 
     /// 切换视图（子视图首次进入时创建）。
     fn set_view(&mut self, v: View, cx: &mut Context<Self>) {
         self.state.update(cx, |s, _| s.view = v);
+        self.scroll_off.set(0.0);
+        CONTENT_BOTTOM.store(0.0f32.to_bits(), Ordering::Relaxed);
         let st = self.state.clone();
         match v {
             View::Library => {
@@ -312,24 +334,25 @@ impl Render for Shell {
             View::Library => self
                 .library
                 .as_ref()
-                .map(|v| div().size_full().child(v.clone()).into_any())
+                .map(|v| div().w_full().child(v.clone()).into_any())
                 .unwrap_or_else(|| gpui::Empty.into_any()),
             View::Review => self
                 .review
                 .as_ref()
-                .map(|v| div().size_full().child(v.clone()).into_any())
+                .map(|v| div().w_full().child(v.clone()).into_any())
                 .unwrap_or_else(|| gpui::Empty.into_any()),
             View::Log => self
                 .log
                 .as_ref()
-                .map(|v| div().size_full().child(v.clone()).into_any())
+                .map(|v| div().w_full().child(v.clone()).into_any())
                 .unwrap_or_else(|| gpui::Empty.into_any()),
             View::Settings => self
                 .settings
                 .as_ref()
-                .map(|v| div().size_full().child(v.clone()).into_any())
+                .map(|v| div().w_full().child(v.clone()).into_any())
                 .unwrap_or_else(|| gpui::Empty.into_any()),
         };
+        let off = self.scroll_off.get();
         div()
             .flex()
             .flex_col()
@@ -341,8 +364,24 @@ impl Render for Shell {
                 div()
                     .id("main-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .child(content),
+                    .min_h(px(0.))
+                    .overflow_y_hidden()
+                    .on_scroll({
+                        let off_cell = self.scroll_off.clone();
+                        move |ev: &gpui::ScrollEvent, w: &mut gpui::Window, _| {
+                            let delta: f32 = ev.delta.pixel_delta(w.line_height()).y.into();
+                            let cur = off_cell.get();
+                            let viewport: f32 = (w.bounds().size.height - px(62.0)).into();
+                            let bottom = f32::from_bits(CONTENT_BOTTOM.load(Ordering::Relaxed));
+                            let max = (bottom - viewport).max(0.0);
+                            let next = (cur + delta).clamp(-max, 0.0);
+                            if next != cur {
+                                off_cell.set(next);
+                                w.refresh();
+                            }
+                        }
+                    })
+                    .child(div().w_full().mt(px(off)).child(content)),
             )
     }
 }
