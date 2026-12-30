@@ -285,6 +285,29 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.state.read(cx).view;
+        // 惰性创建子视图（render 内单一路径：状态被外部改动时也能正确建视图）。
+        match view {
+            View::Library => {
+                if self.library.is_none() {
+                    self.library = Some(cx.new(|cx| views::library::LibraryView::new(self.state.clone(), cx)));
+                }
+            }
+            View::Review => {
+                if self.review.is_none() {
+                    self.review = Some(cx.new(|cx| views::review::ReviewView::new(self.state.clone(), cx)));
+                }
+            }
+            View::Log => {
+                if self.log.is_none() {
+                    self.log = Some(cx.new(|cx| views::log::LogView::new(self.state.clone(), cx)));
+                }
+            }
+            View::Settings => {
+                if self.settings.is_none() {
+                    self.settings = Some(cx.new(|cx| views::settings::SettingsView::new(self.state.clone(), cx)));
+                }
+            }
+        }
         let content: AnyElement = match view {
             View::Library => self
                 .library
@@ -455,6 +478,7 @@ mod winpatch {
         }
     }
 
+
     /// 自测：强制走一次"未激活首击"重放路径（PostMessage 一对 down/up 到最小化按钮）。
     pub fn selftest_click(hwnd: isize) {
         unsafe {
@@ -498,6 +522,7 @@ fn main() {    init_logging();
     application().run(|cx: &mut App| {
         let state = cx.new(|_| AppState::new(pipeline, config));
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let state_for_selftest = state.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -519,9 +544,17 @@ fn main() {    init_logging();
             if hwnd != 0 {
                 winpatch::install(hwnd);
                 log::info!("winpatch: subclass installed hwnd={hwnd}");
-                if std::env::args().any(|a| a == "--selftest") {
+                let args: Vec<String> = std::env::args().collect();
+                if args.iter().any(|a| a == "--selftest") {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     winpatch::selftest_click(hwnd);
+                }
+                if args.iter().any(|a| a == "--selftest-settings") {
+                    cx.update(|cx| state_for_selftest.update(cx, |s, cx| {
+                        s.view = View::Settings;
+                        cx.notify();
+                    }));
+                    log::info!("selftest: view switched to Settings");
                 }
             }
         })

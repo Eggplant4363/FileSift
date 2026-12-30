@@ -553,6 +553,10 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 计数器归零：同一布局每次渲染得到相同元素 id（on_click 要求 down/up 命中同一 id，
+        // 自增 id 会在 hover 重渲染后失配，导致按钮点击不生效）。
+        UI_ID.store(0, std::sync::atomic::Ordering::Relaxed);
+
         let mut root = div().w_full().flex().flex_col().px_4().py_5();
         root = root.child(
             div()
