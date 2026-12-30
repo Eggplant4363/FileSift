@@ -1,8 +1,9 @@
 //! 审核队列视图：上方审核卡片（可编辑类目/名称/标签），下方管线台账表格。
 //! 移植自 src/lib/components/ReviewQueue.svelte。
 //!
-//! v1 差异：全局键盘快捷键（Enter/Esc/Del）未实现，改用按钮操作（按钮保留快捷键提示）；
-//! 标签添加用「添加」按钮（输入框内 Enter 待 TextInput 支持后补）。
+//! 键盘快捷键（旧 DESIGN 5.2 语义）：Enter 采纳 / Esc 留在收件箱 / Delete 删除，
+//! 经 gpui observe_keystrokes 全局观察器实现（焦点无关）；输入框聚焦时
+//! Enter 仅标签输入框让位、Esc 仅失焦、Delete 不触发删除。
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -11,9 +12,12 @@ use std::time::Duration;
 
 use filesift_core::config::Category;
 use filesift_core::store::LedgerRecord;
-use gpui::{ClickEvent, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{
+    ClickEvent, Context, Div, Entity, FontWeight, KeystrokeEvent, SharedString, Subscription,
+    Window, div, prelude::*, px,
+};
 
-use crate::state::AppState;
+use crate::state::{AppState, View};
 use crate::text_input::TextInput;
 use crate::theme;
 
@@ -40,10 +44,24 @@ pub struct ReviewView {
     busy: bool,
     /// 等待二次确认删除的卡片 id。
     confirm_delete: Option<i64>,
+    /// 快捷键观察器订阅（保持存活：drop 即退订）。
+    _shortcut_sub: Subscription,
 }
 
 impl ReviewView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        // 全局键盘观察器：审核视图的 Enter/Esc/Delete 快捷键（焦点无关，
+        // 旧版 document keydown 的等价物；规则见 on_shortcut）。
+        // 订阅必须存字段：Subscription 被 drop 即退订。
+        let shortcut_sub = cx.observe_keystrokes(
+            |this, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>| {
+                let key = event.keystroke.key.as_str();
+                if !matches!(key, "enter" | "escape" | "delete") {
+                    return;
+                }
+                this.on_shortcut(key, window, cx);
+            },
+        );
         let mut this = Self {
             state,
             records: Vec::new(),
@@ -57,6 +75,7 @@ impl ReviewView {
             loading: false,
             busy: false,
             confirm_delete: None,
+            _shortcut_sub: shortcut_sub,
         };
         this.load(cx);
         let entity = cx.entity();
@@ -273,6 +292,62 @@ impl ReviewView {
             },
             id,
         );
+    }
+
+    /// 全局快捷键（旧 DESIGN 5.2 语义）：Enter 采纳 / Esc 留在收件箱 / Delete 删除，
+    /// 仅审核视图、队列非空且非忙时生效；作用于队列第一张卡片。
+    /// 输入框聚焦时：标签输入框内 Enter 让位（交给「添加」按钮），
+    /// 任意输入框内 Esc 仅失焦，Delete 不触发删除（交给输入框自身）。
+    fn on_shortcut(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).view != View::Review
+            || self.busy
+            || self.loading
+            || self.cards.is_empty()
+        {
+            return;
+        }
+        let (focus_id, focus_is_tag) = self.focused_input(window, cx);
+        let current = match self.cards.first() {
+            Some(r) => r.clone(),
+            None => return,
+        };
+        match key {
+            "enter" => {
+                if focus_is_tag {
+                    return;
+                }
+                self.approve_card(&current, cx);
+            }
+            "escape" => {
+                if focus_id.is_some() {
+                    window.blur(cx);
+                    return;
+                }
+                self.keep_card(&current, cx);
+            }
+            "delete" => {
+                if focus_id.is_some() {
+                    return;
+                }
+                self.delete_card(&current, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// 当前聚焦输入框所属卡片 id，及是否为标签输入框。
+    fn focused_input(&self, window: &mut Window, cx: &Context<Self>) -> (Option<i64>, bool) {
+        for (id, e) in self.tag_inputs.iter() {
+            if e.read(cx).focus_handle.is_focused(window) {
+                return (Some(*id), true);
+            }
+        }
+        for (id, e) in self.cat_inputs.iter().chain(self.name_inputs.iter()) {
+            if e.read(cx).focus_handle.is_focused(window) {
+                return (Some(*id), false);
+            }
+        }
+        (None, false)
     }
 
     /// 批量采纳：全部卡片按建议值一键归档。
@@ -753,6 +828,9 @@ impl ReviewView {
                     .child(
                         div()
                             .flex_1()
+                            // min_w(0)：flex 子项默认 min-width:auto，长说明会撑开
+                            // 行宽把「撤销」按钮挤出可视区（按钮消失、无法点击）。
+                            .min_w(px(0.))
                             .text_color(theme::MUTED())
                             .text_ellipsis()
                             .child(Self::note(r)),
@@ -860,7 +938,35 @@ impl Render for ReviewView {
             root = root.child(error_banner(&self.error));
         }
         if !self.action_error.is_empty() {
-            root = root.child(error_banner(&self.action_error));
+            // 操作错误横幅可手动关闭：否则失败一次后横幅长期残留
+            // （视图实体被缓存，切视图也不清除），误导后续操作。
+            let msg = self.action_error.clone();
+            root = root.child(
+                div()
+                    .w_full()
+                    .my_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_full()
+                    .bg(theme::DANGER_SOFT())
+                    .text_color(theme::DANGER())
+                    .text_size(px(13.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(msg))
+                    .child(
+                        div()
+                            .id("rv-err-dismiss")
+                            .cursor_pointer()
+                            .px_1()
+                            .child("✕")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.action_error = String::new();
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
 
         // 审核卡片

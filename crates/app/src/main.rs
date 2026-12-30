@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, Pixels, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Entity, FontWeight, Pixels, Subscription, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 /// 当前视图内容总高度（px，f32 位模式）：由各视图根节点的 children 探针写入，
@@ -39,12 +39,17 @@ struct Shell {
     log: Option<Entity<views::log::LogView>>,
     settings: Option<Entity<views::settings::SettingsView>>,
     scroll_off: Rc<Cell<f32>>,
+    /// AppState 观察订阅（保持存活）：顶栏统计/模型在线/库根状态随轮询实时刷新，
+    /// 否则 Shell 只在自身 notify（如切视图）时重渲染，顶栏计数长时间陈旧。
+    _state_sub: Subscription,
 }
 
 impl Shell {
     fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let st = state.clone();
         state.update(cx, |_, cx| start_status_polling(st, cx));
+        // 顶栏读取 AppState（counts/model_online/config），须订阅其变化触发重渲染。
+        let state_sub = cx.observe(&state, |_, _, cx| cx.notify());
         let library = Some(cx.new(|cx| {
             views::library::LibraryView::new(state.clone(), cx)
         }));
@@ -55,6 +60,7 @@ impl Shell {
             log: None,
             settings: None,
             scroll_off: Rc::new(Cell::new(0.0)),
+            _state_sub: state_sub,
         }
     }
 
@@ -148,7 +154,10 @@ impl Shell {
                 .on_click(cx.listener(|this, _, _, cx| {
                     theme::set_dark(!theme::is_dark());
                     let dark = theme::is_dark();
-                    this.state.update(cx, |s, _| s.config.dark_mode = dark);
+                    this.state.update(cx, |s, cx| {
+                        s.config.dark_mode = dark;
+                        cx.notify();
+                    });
                     let pipeline = this.state.read(cx).pipeline.clone();
                     let cfg = this.state.read(cx).config.clone();
                     cx.spawn(async move |_weak, cx| {

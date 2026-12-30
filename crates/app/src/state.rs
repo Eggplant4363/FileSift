@@ -81,7 +81,14 @@ pub fn start_status_polling(state: Entity<AppState>, cx: &mut gpui::Context<AppS
                     filesift_core::classifier::check_online(&endpoint, &api_key)
                 })
                 .await;
-            cx.update(|cx| state.update(cx, |s, _| s.poll_status(counts, online)));
+            // 必须显式 notify：否则 AppState 不发出通知，顶栏（Shell 观察此实体）
+            // 与任何订阅者都不会刷新（计数/模型在线长期陈旧）。
+            cx.update(|cx| {
+                state.update(cx, |s, cx| {
+                    s.poll_status(counts, online);
+                    cx.notify();
+                })
+            });
             cx.background_executor()
                 .timer(Duration::from_secs(5))
                 .await;

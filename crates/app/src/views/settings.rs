@@ -471,7 +471,11 @@ impl SettingsView {
                     this.saving = false;
                     match r {
                         Ok(()) => {
-                            state.update(cx, |s, _| s.config = this.draft.clone());
+                            state.update(cx, |s, cx| {
+                                s.config = this.draft.clone();
+                                // 通知 AppState：顶栏「库根已配置/监视 N 个」随保存即时刷新。
+                                cx.notify();
+                            });
                             this.show_toast(false, "设置已保存".into(), cx);
                         }
                         Err(e) => this.show_toast(true, e, cx),
