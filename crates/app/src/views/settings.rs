@@ -141,6 +141,24 @@ impl SettingsView {
         );
         ensure(
             self,
+            "model_temperature",
+            "0.1（0 到 2）",
+            format!("{}", self.draft.model.temperature),
+        );
+        ensure(
+            self,
+            "model_max_tokens",
+            "2048（256 到 65536）",
+            format!("{}", self.draft.model.max_tokens),
+        );
+        ensure(
+            self,
+            "model_context_tokens",
+            "8192（内容摘要截断预算）",
+            format!("{}", self.draft.model.context_tokens),
+        );
+        ensure(
+            self,
             "ov_base",
             "http://10.10.1.8:1933",
             self.draft.openviking.base_url.clone(),
@@ -169,6 +187,15 @@ impl SettingsView {
         self.draft.model.endpoint = read(&self.inputs, "model_endpoint");
         self.draft.model.model = read(&self.inputs, "model_name");
         self.draft.model.api_key = read(&self.inputs, "model_key");
+        if let Ok(v) = read(&self.inputs, "model_temperature").trim().parse::<f64>() {
+            self.draft.model.temperature = v;
+        }
+        if let Ok(v) = read(&self.inputs, "model_max_tokens").trim().parse::<u32>() {
+            self.draft.model.max_tokens = v;
+        }
+        if let Ok(v) = read(&self.inputs, "model_context_tokens").trim().parse::<u32>() {
+            self.draft.model.context_tokens = v;
+        }
         self.draft.openviking.base_url = read(&self.inputs, "ov_base");
         self.draft.openviking.api_key = read(&self.inputs, "ov_key");
     }
@@ -647,6 +674,33 @@ impl Render for SettingsView {
                             this.draft.model.max_batch = (this.draft.model.max_batch + 1).min(20);
                         }),
                     )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .child(label("采样温度 temperature"))
+                    .child(self.input("model_temperature")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .child(label("最大输出 max_tokens"))
+                    .child(self.input("model_max_tokens")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .child(label("上下文长度 context_tokens"))
+                    .child(self.input("model_context_tokens")),
             )
             .child(hint(
                 "置信度不低于阈值且目录已存在的文件自动归档；低于阈值或需新建目录的 \

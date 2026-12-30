@@ -239,6 +239,72 @@ pub fn process_item(
     );
 }
 
+/// 两串最长公共子串长度（简单 DP；文件名很短，开销可忽略）。
+fn lcs_len(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let mut prev = vec![0usize; bv.len() + 1];
+    let mut cur = vec![0usize; bv.len() + 1];
+    let mut best = 0;
+    for i in 1..=av.len() {
+        for j in 1..=bv.len() {
+            if av[i - 1] == bv[j - 1] {
+                cur[j] = prev[j - 1] + 1;
+                if cur[j] > best {
+                    best = cur[j];
+                }
+            } else {
+                cur[j] = 0;
+            }
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    best
+}
+
+/// 去掉扩展名并小写（跨文件记忆匹配用）。
+fn stem_lower(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(name)
+        .to_lowercase()
+}
+
+/// 跨文件记忆块（v0.3.8）：近 30 天已出决策的记录中，取与当前文件名
+/// 公共子串 ≥2 字的关联文件最多 8 条，格式化为提示词块；无关联时 None。
+fn memory_block(store: &Store, source_name: &str) -> Option<String> {
+    let stem = stem_lower(source_name);
+    if stem.trim().is_empty() {
+        return None;
+    }
+    let records = store.memory_records(30, 200).ok()?;
+    let mut lines = Vec::new();
+    for r in &records {
+        let other = stem_lower(&r.source_name);
+        if lcs_len(&stem, &other) < 2 {
+            continue;
+        }
+        let summary: String = r.summary.chars().take(40).collect();
+        lines.push(format!(
+            "- {} → {} 标签:{} 摘要:{}",
+            r.source_name,
+            r.category,
+            r.tags.join(","),
+            summary
+        ));
+        if lines.len() >= 8 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "## 跨文件记忆（近期关联决策）\n以下近期文件与当前文件名相关，目录选择可优先与其一致（内容明显不同时可偏离，并在 reason 说明）：\n{}\n",
+        lines.join("\n")
+    ))
+}
+
 /// 分类归档：LLM 分类（目录自主决策）→ 置信度分流（自动归档 / 审核队列 / 等待模型）。
 fn classify_and_file(
     store: &Store,
@@ -281,12 +347,18 @@ fn classify_and_file(
     } else {
         Some(format_similar_block(&similar_hits, experience_folder.is_some()))
     };
+    // 跨文件记忆（v0.3.8）：同名关联文件的近期决策，帮助模型保持同项目目录一致。
+    let memory = memory_block(store, file_name);
+    // 内容摘要按上下文预算截断（v0.3.8），为相似检索/记忆块留空间。
+    let excerpt_owned = excerpt
+        .map(|s| s.chars().take(cfg.model.context_tokens as usize).collect::<String>());
     let input = ClassifyInput {
         file_name,
         ext,
         size: size.max(0) as u64,
         source_inbox: inbox,
-        excerpt,
+        excerpt: excerpt_owned.as_deref(),
+        memory: memory.as_deref(),
     };
     match classifier::classify(
         &cfg.model,
@@ -591,6 +663,32 @@ mod tests {
             path: path.to_string(),
             inbox: inbox.to_string(),
         }
+    }
+    #[test]
+    fn memory_block_matches_related_names_only() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(r"C:\Inbox\basalt引擎说明.txt", r"C:\Inbox", "sha1", "txt", 10)
+            .unwrap()
+            .unwrap();
+        let tags = vec!["引擎".to_string()];
+        let summary = "basalt 引擎的使用说明";
+        let fields = ClassifyFields {
+            category: "10-项目/basalt",
+            tags: &tags,
+            new_name: None,
+            summary,
+            confidence: 0.9,
+            reason: "同名关联",
+        };
+        store.mark_review(id, &fields).unwrap();
+        // 同项目关联名（公共子串 basalt）命中
+        let block = memory_block(&store, "basalt启动器说明.txt").unwrap();
+        assert!(block.contains("## 跨文件记忆"));
+        assert!(block.contains("basalt引擎说明.txt"));
+        assert!(block.contains("10-项目/basalt"));
+        // 无关文件名不命中
+        assert!(memory_block(&store, "完全无关的文件.txt").is_none());
     }
 
     #[test]

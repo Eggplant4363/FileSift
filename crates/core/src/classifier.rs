@@ -22,6 +22,8 @@ pub struct ClassifyInput<'a> {
     pub size: u64,
     pub source_inbox: &'a str,
     pub excerpt: Option<&'a str>,
+    /// 跨文件记忆块（v0.3.8）：同名关联文件的近期决策摘要，None 表示不注入。
+    pub memory: Option<&'a str>,
 }
 
 /// 分类结果（对应 DESIGN.md ⑤ 的 JSON 契约）。
@@ -50,6 +52,9 @@ const MAX_ATTEMPTS: usize = 3;
 /// 确需新建时才自拟目录（可含子目录），目录不存在时自动创建。
 /// `library_dirs` 为库根下现有目录的格式化参考块（v0.3.6 目录结构感知），
 /// 仅在自主决策分支注入（经验直投分支目录已定，无需参考）。
+///
+/// `input.memory` 为跨文件记忆块（v0.3.8）：近期同名关联文件的分类决策，
+/// 帮助模型对同一项目的文件保持一致的目录选择。
 pub fn build_prompt(
     input: &ClassifyInput,
     similar: Option<&str>,
@@ -109,6 +114,11 @@ pub fn build_prompt(
             p.push_str("\n");
             p.push_str(dirs);
         }
+    }
+    // 跨文件记忆块（v0.3.8）：同名关联文件的近期决策，帮助保持目录一致性。
+    if let Some(memory) = input.memory {
+        p.push_str("\n");
+        p.push_str(memory);
     }
     p.push_str("\n## 输出要求\n");
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
@@ -267,8 +277,8 @@ pub fn classify(
                 {"role": "system", "content": "你是一名严谨的文件分类助手，只输出严格的 JSON。"},
                 {"role": "user", "content": prompt}
             ],
-            "max_tokens": 2048,
-            "temperature": 0.1,
+            "max_tokens": model.max_tokens,
+            "temperature": model.temperature,
             "reasoning_effort": "low"
         });
 
@@ -422,7 +432,20 @@ mod tests {
             size: 1234,
             source_inbox: r"C:\Inbox",
             excerpt,
+            memory: None,
         }
+    }
+
+    #[test]
+    fn build_prompt_includes_cross_file_memory() {
+        let mut i = input(Some("内容"));
+        i.memory = Some("## 跨文件记忆（近期关联决策）\n- basalt引擎说明.txt → 10-项目/basalt 标签:引擎");
+        let p = build_prompt(&i, None, None, None, None);
+        assert!(p.contains("## 跨文件记忆"));
+        assert!(p.contains("basalt引擎说明.txt"));
+        // 无记忆时不注入该块
+        let p2 = build_prompt(&input(Some("内容")), None, None, None, None);
+        assert!(!p2.contains("跨文件记忆"));
     }
 
     #[test]
@@ -542,6 +565,9 @@ mod tests {
             api_key: String::new(),
             auto_threshold: 0.85,
             max_batch: 5,
+            temperature: 0.1,
+            max_tokens: 2048,
+            context_tokens: 8192,
         };
         let err = classify(&model, &input(Some("内容")), None, None, None, None).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");

@@ -101,10 +101,31 @@ pub struct ModelConfig {
     /// 单批处理文件数上限。
     #[serde(default = "default_max_batch")]
     pub max_batch: u32,
+    /// 采样温度（发往模型的 temperature）。
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+    /// 单次分类最大输出 token 数。
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    /// 上下文长度预算：提示词中内容摘要按此字符数截断，为相似检索/跨文件记忆块留空间。
+    #[serde(default = "default_context_tokens")]
+    pub context_tokens: u32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_temperature() -> f64 {
+    0.1
+}
+
+fn default_max_tokens() -> u32 {
+    2048
+}
+
+fn default_context_tokens() -> u32 {
+    8192
 }
 
 impl Default for ModelConfig {
@@ -115,6 +136,9 @@ impl Default for ModelConfig {
             api_key: String::new(),
             auto_threshold: default_threshold(),
             max_batch: default_max_batch(),
+            temperature: default_temperature(),
+            max_tokens: default_max_tokens(),
+            context_tokens: default_context_tokens(),
         }
     }
 }
@@ -230,6 +254,15 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     }
     if cfg.model.max_batch == 0 {
         return Err("批量处理上限必须大于 0".to_string());
+    }
+    if !(0.0..=2.0).contains(&cfg.model.temperature) {
+        return Err("temperature 必须在 0 到 2 之间".to_string());
+    }
+    if !(256..=65536).contains(&cfg.model.max_tokens) {
+        return Err("max_tokens 必须在 256 到 65536 之间".to_string());
+    }
+    if !(1024..=1048576).contains(&cfg.model.context_tokens) {
+        return Err("上下文长度必须在 1024 到 1048576 之间".to_string());
     }
     Ok(())
 }

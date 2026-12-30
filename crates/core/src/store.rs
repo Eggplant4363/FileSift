@@ -501,6 +501,27 @@ impl Store {
         Ok(out)
     }
 
+    /// 跨文件记忆（v0.3.8）：近 `days` 天已出决策（归档/审核）的记录，
+    /// 按创建时间倒序取 `limit` 条，供同名关联文件的提示词注入。
+    pub fn memory_records(&self, days: i64, limit: usize) -> Result<Vec<LedgerRecord>, String> {
+        let conn = self.lock()?;
+        let since = now_ms() - days * 86_400_000;
+        let sql = format!(
+            "SELECT {RECORD_COLS} FROM files WHERE status IN (?1, ?2) AND created_ms >= ?3 ORDER BY created_ms DESC LIMIT ?4"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("台账查询失败: {e}"))?;
+        let rows = stmt
+            .query_map(params![STATUS_ARCHIVED, STATUS_REVIEW, since, limit as i64], row_to_record)
+            .map_err(|e| format!("台账查询失败: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("台账行读取失败: {e}"))?);
+        }
+        Ok(out)
+    }
+
     /// 等待模型的记录 id（升序），空闲重试用。
     pub fn list_waiting_model(&self, limit: usize) -> Result<Vec<i64>, String> {
         let conn = self.lock()?;
