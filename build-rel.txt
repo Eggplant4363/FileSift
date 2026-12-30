@@ -1,0 +1,425 @@
+﻿cargo :    Compiling filesift-gpui v0.3.1 (D:\Document\Project\FileSift\crates\app)
+所在位置 行:1 字符: 367
++ ... Project\FileSift; cargo build --release -p filesift-gpui 2>&1 | Out-F ...
++                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling fi...ift\crates\app):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: unused import: `rgb`
+  --> crates\app\src\views\library.rs:13:26
+   |
+13 |     div, prelude::*, px, rgb,
+   |                          ^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `rgb`
+  --> crates\app\src\views\settings.rs:15:5
+   |
+15 |     rgb,
+   |     ^^^
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:822:63
+    |
+822 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:779:63
+    |
+779 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:767:63
+    |
+767 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:749:63
+    |
+749 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:733:63
+    |
+733 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:643:63
+    |
+643 |                         cx.listener(|this, _: &ClickEvent, _, cx| {
+    |                                                               ^^ help: if this is intentional, prefix it with an 
+underscore: `_cx`
+
+warning: unused variable: `cx`
+   --> crates\app\src\views\settings.rs:605:72
+    |
+605 | ...                   cx.listener(move |this, _: &ClickEvent, _, cx| {
+    |                                                                  ^^ help: if this is intentional, prefix it with 
+an underscore: `_cx`
+
+warning: unused variable: `window`
+   --> crates\app\src\main.rs:262:58
+    |
+262 | ...                   .on_click(cx.listener(|_, _, window, _| {
+    |                                                    ^^^^^^ help: if this is intentional, prefix it with an undersc
+ore: `_window`
+
+warning[E0133]: call to unsafe function `winpatch::GetClassNameW` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:408:9
+    |
+408 |         GetClassNameW(hwnd, cls.as_mut_ptr(), 64);
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+note: an unsafe function restricts its caller, but its body is safe by default
+   --> crates\app\src\main.rs:406:5
+    |
+406 |     unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> bool {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    = note: `#[warn(unsafe_op_in_unsafe_fn)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+
+warning[E0133]: call to unsafe function `winpatch::GetWindowThreadProcessId` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:413:9
+    |
+413 |         GetWindowThreadProcessId(hwnd, &mut pid);
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::GetCurrentProcessId` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:414:44
+    |
+414 |         if name == "Zed::Window" && pid == GetCurrentProcessId() {
+    |                                            ^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: dereference of raw pointer is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:415:13
+    |
+415 |             *(lparam as *mut isize) = hwnd;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^ dereference of raw pointer
+    |
+    = note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all 
+of these are undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:437:17
+    |
+437 |                 chain(hwnd, msg, wp, lp, _ref)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+note: an unsafe function restricts its caller, but its body is safe by default
+   --> crates\app\src\main.rs:427:5
+    |
+427 |     unsafe extern "system" fn proc(hwnd: isize, msg: u32, wp: isize, lp: isize, _ref: isize, _sup: usize) -> isiz
+e {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:456:17
+    |
+456 |                 chain(hwnd, msg, wp, lp, _ref)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:460:17
+    |
+460 |                 chain(hwnd, msg, wp, lp, _ref)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::PostMessageW` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:465:21
+    |
+465 |                     PostMessageW(hwnd, WM_LBUTTONDOWN, wp, lp);
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::PostMessageW` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:466:21
+    |
+466 |                     PostMessageW(hwnd, WM_LBUTTONUP, wp, lp);
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:469:17
+    |
+469 |                 chain(hwnd, msg, wp, lp, _ref)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:475:17
+    |
+475 |                 chain(hwnd, msg, wp, lp, _ref)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::proc::chain` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:477:18
+    |
+477 |             _ => chain(hwnd, msg, wp, lp, _ref),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `winpatch::DefSubclassProc` is unsafe and requires unsafe block
+   --> crates\app\src\main.rs:429:13
+    |
+429 |             DefSubclassProc(hwnd, msg, wp, lp, _ref)
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+    |
+    = note: consult the function's documentation for information on how to avoid undefined behavior
+note: an unsafe function restricts its caller, but its body is safe by default
+   --> crates\app\src\main.rs:428:9
+    |
+428 |         unsafe fn chain(hwnd: isize, msg: u32, wp: isize, lp: isize, _ref: isize) -> isize {
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning: field `config_error` is never read
+  --> crates\app\src\state.rs:24:9
+   |
+21 | pub struct AppState {
+   |            -------- field in this struct
+...
+24 |     pub config_error: Option<String>,
+   |         ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `surface3`, `border2`, `accent2`, `ok_soft`, `warn_soft`, and `muted_soft` are never read
+  --> crates\app\src\theme.rs:33:9
+   |
+29 | pub struct Palette {
+   |            ------- fields in this struct
+...
+33 |     pub surface3: Rgba,
+   |         ^^^^^^^^
+34 |     pub border: Rgba,
+35 |     pub border2: Rgba,
+   |         ^^^^^^^
+...
+40 |     pub accent2: Rgba,
+   |         ^^^^^^^
+...
+45 |     pub ok_soft: Rgba,
+   |         ^^^^^^^
+46 |     pub warn: Rgba,
+47 |     pub warn_soft: Rgba,
+   |         ^^^^^^^^^
+48 |     pub muted_soft: Rgba,
+   |         ^^^^^^^^^^
+   |
+   = note: `Palette` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analy
+sis
+
+warning: function `SURFACE3` is never used
+   --> crates\app\src\theme.rs:137:8
+    |
+137 | pub fn SURFACE3() -> Rgba {
+    |        ^^^^^^^^
+
+warning: function `BORDER2` is never used
+   --> crates\app\src\theme.rs:143:8
+    |
+143 | pub fn BORDER2() -> Rgba {
+    |        ^^^^^^^
+
+warning: function `ACCENT2` is never used
+   --> crates\app\src\theme.rs:158:8
+    |
+158 | pub fn ACCENT2() -> Rgba {
+    |        ^^^^^^^
+
+warning: function `OK_SOFT` is never used
+   --> crates\app\src\theme.rs:173:8
+    |
+173 | pub fn OK_SOFT() -> Rgba {
+    |        ^^^^^^^
+
+warning: function `WARN_SOFT` is never used
+   --> crates\app\src\theme.rs:179:8
+    |
+179 | pub fn WARN_SOFT() -> Rgba {
+    |        ^^^^^^^^^
+
+warning: function `MUTED_SOFT` is never used
+   --> crates\app\src\theme.rs:182:8
+    |
+182 | pub fn MUTED_SOFT() -> Rgba {
+    |        ^^^^^^^^^^
+
+warning: function `GetWindowRect` is never used
+   --> crates\app\src\main.rs:395:12
+    |
+395 |         fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> bool;
+    |            ^^^^^^^^^^^^^
+
+warning: function `BG` should have a snake case name
+   --> crates\app\src\theme.rs:128:8
+    |
+128 | pub fn BG() -> Rgba {
+    |        ^^ help: convert the identifier to snake case: `bg`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: function `PANEL` should have a snake case name
+   --> crates\app\src\theme.rs:131:8
+    |
+131 | pub fn PANEL() -> Rgba {
+    |        ^^^^^ help: convert the identifier to snake case: `panel`
+
+warning: function `SURFACE2` should have a snake case name
+   --> crates\app\src\theme.rs:134:8
+    |
+134 | pub fn SURFACE2() -> Rgba {
+    |        ^^^^^^^^ help: convert the identifier to snake case: `surface2`
+
+warning: function `SURFACE3` should have a snake case name
+   --> crates\app\src\theme.rs:137:8
+    |
+137 | pub fn SURFACE3() -> Rgba {
+    |        ^^^^^^^^ help: convert the identifier to snake case: `surface3`
+
+warning: function `BORDER` should have a snake case name
+   --> crates\app\src\theme.rs:140:8
+    |
+140 | pub fn BORDER() -> Rgba {
+    |        ^^^^^^ help: convert the identifier to snake case: `border`
+
+warning: function `BORDER2` should have a snake case name
+   --> crates\app\src\theme.rs:143:8
+    |
+143 | pub fn BORDER2() -> Rgba {
+    |        ^^^^^^^ help: convert the identifier to snake case: `border2`
+
+warning: function `TEXT` should have a snake case name
+   --> crates\app\src\theme.rs:146:8
+    |
+146 | pub fn TEXT() -> Rgba {
+    |        ^^^^ help: convert the identifier to snake case: `text`
+
+warning: function `MUTED` should have a snake case name
+   --> crates\app\src\theme.rs:149:8
+    |
+149 | pub fn MUTED() -> Rgba {
+    |        ^^^^^ help: convert the identifier to snake case: `muted`
+
+warning: function `MUTED2` should have a snake case name
+   --> crates\app\src\theme.rs:152:8
+    |
+152 | pub fn MUTED2() -> Rgba {
+    |        ^^^^^^ help: convert the identifier to snake case: `muted2`
+
+warning: function `ACCENT` should have a snake case name
+   --> crates\app\src\theme.rs:155:8
+    |
+155 | pub fn ACCENT() -> Rgba {
+    |        ^^^^^^ help: convert the identifier to snake case: `accent`
+
+warning: function `ACCENT2` should have a snake case name
+   --> crates\app\src\theme.rs:158:8
+    |
+158 | pub fn ACCENT2() -> Rgba {
+    |        ^^^^^^^ help: convert the identifier to snake case: `accent2`
+
+warning: function `ACCENT_WEAK` should have a snake case name
+   --> crates\app\src\theme.rs:161:8
+    |
+161 | pub fn ACCENT_WEAK() -> Rgba {
+    |        ^^^^^^^^^^^ help: convert the identifier to snake case: `accent_weak`
+
+warning: function `DANGER` should have a snake case name
+   --> crates\app\src\theme.rs:164:8
+    |
+164 | pub fn DANGER() -> Rgba {
+    |        ^^^^^^ help: convert the identifier to snake case: `danger`
+
+warning: function `DANGER_SOFT` should have a snake case name
+   --> crates\app\src\theme.rs:167:8
+    |
+167 | pub fn DANGER_SOFT() -> Rgba {
+    |        ^^^^^^^^^^^ help: convert the identifier to snake case: `danger_soft`
+
+warning: function `OK` should have a snake case name
+   --> crates\app\src\theme.rs:170:8
+    |
+170 | pub fn OK() -> Rgba {
+    |        ^^ help: convert the identifier to snake case (notice the capitalization): `ok`
+
+warning: function `OK_SOFT` should have a snake case name
+   --> crates\app\src\theme.rs:173:8
+    |
+173 | pub fn OK_SOFT() -> Rgba {
+    |        ^^^^^^^ help: convert the identifier to snake case: `ok_soft`
+
+warning: function `WARN` should have a snake case name
+   --> crates\app\src\theme.rs:176:8
+    |
+176 | pub fn WARN() -> Rgba {
+    |        ^^^^ help: convert the identifier to snake case: `warn`
+
+warning: function `WARN_SOFT` should have a snake case name
+   --> crates\app\src\theme.rs:179:8
+    |
+179 | pub fn WARN_SOFT() -> Rgba {
+    |        ^^^^^^^^^ help: convert the identifier to snake case: `warn_soft`
+
+warning: function `MUTED_SOFT` should have a snake case name
+   --> crates\app\src\theme.rs:182:8
+    |
+182 | pub fn MUTED_SOFT() -> Rgba {
+    |        ^^^^^^^^^^ help: convert the identifier to snake case: `muted_soft`
+
+warning: function `TOPBAR` should have a snake case name
+   --> crates\app\src\theme.rs:185:8
+    |
+185 | pub fn TOPBAR() -> Rgba {
+    |        ^^^^^^ help: convert the identifier to snake case: `topbar`
+
+warning: linker stderr: D:/Document/ToolChain/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/16.2.0/../../../../x86_64-w64-m
+ingw32/bin/ld.exe: .rsrc merge failure: multiple non-default manifests
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+For more information about this error, try `rustc --explain E0133`.
+warning: `filesift-gpui` (bin "filesift-gpui") generated 53 warnings (run `cargo fix --bin "filesift-gpui" -p filesift-
+gpui` to apply 13 suggestions)
+    Finished `release` profile [optimized] target(s) in 31.83s
