@@ -123,6 +123,11 @@ impl ReviewView {
                             this.error = String::new();
                             this.records = records;
                             this.cards = cards;
+                            // 轮询重载后保持「重新分类中的卡片在队尾」，不抢当前焦点。
+                            if !this.reclassifying.is_empty() {
+                                this.cards
+                                    .sort_by_key(|r| this.reclassifying.contains(&r.id) as u8);
+                            }
                             this.sync_inputs(cx);
                         }
                         (Err(e), _) | (_, Err(e)) => this.error = e,
@@ -254,7 +259,13 @@ impl ReviewView {
             return;
         }
         self.reclassifying.insert(id);
+        // 该卡片移到队尾：立刻处理下一条，模型重跑在后台进行。
+        if let Some(pos) = self.cards.iter().position(|r| r.id == id) {
+            let rec = self.cards.remove(pos);
+            self.cards.push(rec);
+        }
         self.action_error = String::new();
+        cx.notify();
         let state = self.state.clone();
         let entity = cx.entity();
         cx.spawn(async move |_weak, cx| {
