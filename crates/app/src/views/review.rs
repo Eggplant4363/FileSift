@@ -140,7 +140,7 @@ impl ReviewView {
             let noop = Rc::new(|_| {});
             self.cat_inputs.insert(
                 r.id,
-                cx.new(|inner_cx| TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)),
+                cx.new(|inner_cx| TextInput::new(format!("{}（可输入新目录）", if r.category.trim().is_empty() { "目录路径" } else { r.category.as_str() }).into(), noop.clone(), inner_cx)),
             );
             self.name_inputs.insert(
                 r.id,
@@ -376,7 +376,7 @@ impl ReviewView {
         let noop = Rc::new(|_| {});
         self.cat_inputs.insert(
             r.id,
-            cx.new(|inner_cx| TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)),
+            cx.new(|inner_cx| TextInput::new(format!("{}（可输入新目录）", if r.category.trim().is_empty() { "目录路径" } else { r.category.as_str() }).into(), noop.clone(), inner_cx)),
         );
         self.name_inputs.insert(
             r.id,
