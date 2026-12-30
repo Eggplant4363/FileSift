@@ -283,6 +283,8 @@ pub fn load_from(path: &Path) -> Result<AppConfig, String> {
     }
     let text =
         fs::read_to_string(path).map_err(|e| format!("读取配置失败 {}: {e}", path.display()))?;
+    // 容错外部编辑器/脚本可能写入的 UTF-8 BOM（read_to_string 不会剥除）。
+    let text = text.trim_start_matches('\u{feff}');
     serde_json::from_str(&text)
         .map_err(|e| format!("配置解析失败 {}: {e}", path.display()))
 }
@@ -401,6 +403,17 @@ mod tests {
         let text = serde_json::to_string(&cfg2).unwrap();
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert!(back.scan_existing);
+    }
+
+    #[test]
+    fn load_from_tolerates_utf8_bom() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // 外部脚本（如 Set-Content -Encoding UTF8）可能写入 BOM 前缀。
+        let body = r#"{"library_root": "D:/库", "inbox_folders": []}"#;
+        fs::write(&path, format!("\u{feff}{body}")).unwrap();
+        let cfg = load_from(&path).unwrap();
+        assert_eq!(cfg.library_root, "D:/库");
     }
 
     #[test]
