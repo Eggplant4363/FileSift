@@ -1,7 +1,7 @@
 //! 审核队列视图：上方审核卡片（可编辑目录/名称/标签），下方管线台账表格。
 //! 移植自 src/lib/components/ReviewQueue.svelte。
 //!
-//! 键盘快捷键（旧 DESIGN 5.2 语义）：Enter 采纳 / Esc 留在收件箱 / Delete 删除，
+//! 键盘快捷键：Enter 采纳 / R 重新分类 / Delete 删除（两步确认），
 //! 经 gpui observe_keystrokes 全局观察器实现（焦点无关）；输入框聚焦时
 //! Enter 仅标签输入框让位、Esc 仅失焦、Delete 不触发删除。
 
@@ -243,8 +243,8 @@ impl ReviewView {
         );
     }
 
-    /// 留在收件箱。
-    fn keep_card(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
+    /// 重新分类：重跑模型流程（重新提取 + 分类 + 分流路由）。
+    fn reclassify_card(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -252,7 +252,7 @@ impl ReviewView {
         self.run_action(
             cx,
             move |pipeline| {
-                filesift_core::commands::reject_review(&pipeline, id).map(|_| "已留在收件箱".to_string())
+                filesift_core::commands::reclassify_review(&pipeline, id).map(|_| "已重新分类".to_string())
             },
             id,
         );
@@ -279,10 +279,10 @@ impl ReviewView {
         );
     }
 
-    /// 全局快捷键（旧 DESIGN 5.2 语义）：Enter 采纳 / Esc 留在收件箱 / Delete 删除，
+    /// 全局快捷键：Enter 采纳 / R 重新分类 / Delete 删除（两步确认），
     /// 仅审核视图、队列非空且非忙时生效；作用于队列第一张卡片。
     /// 输入框聚焦时：标签输入框内 Enter 让位（交给「添加」按钮），
-    /// 任意输入框内 Esc 仅失焦，Delete 不触发删除（交给输入框自身）。
+    /// R 在任意输入框内让位，Esc 仅失焦，Delete 不触发删除（交给输入框自身）。
     fn on_shortcut(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).view != View::Review
             || self.busy
@@ -306,9 +306,13 @@ impl ReviewView {
             "escape" => {
                 if focus_id.is_some() {
                     window.blur(cx);
+                }
+            }
+            "r" => {
+                if focus_id.is_some() {
                     return;
                 }
-                self.keep_card(&current, cx);
+                self.reclassify_card(&current, cx);
             }
             "delete" => {
                 if focus_id.is_some() {
@@ -373,28 +377,6 @@ impl ReviewView {
             });
         })
         .detach();
-    }
-
-    /// 重置一张卡片的草稿与输入。
-    fn reset_draft(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
-        let noop = Rc::new(|_| {});
-        let cat = cx.new(|inner_cx| {
-            TextInput::new("目录路径（可输入新目录）".into(), noop.clone(), inner_cx)
-        });
-        if !r.category.trim().is_empty() {
-            cat.update(cx, |t, cx| t.set_value(r.category.clone().into(), cx));
-        }
-        self.cat_inputs.insert(r.id, cat);
-        self.name_inputs.insert(
-            r.id,
-            cx.new(|inner_cx| {
-                TextInput::new(format!("保留原名：{}", r.source_name).into(), noop.clone(), inner_cx)
-            }),
-        );
-        self.tag_inputs
-            .insert(r.id, cx.new(|inner_cx| TextInput::new("添加标签".into(), noop, inner_cx)));
-        self.drafts.insert(r.id, Draft::default());
-        cx.notify();
     }
 
     fn add_tag(&mut self, r: &LedgerRecord, cx: &mut Context<Self>) {
@@ -629,7 +611,7 @@ impl ReviewView {
                 ),
         );
 
-        // 编辑行 2：标签 + 重置
+        // 编辑行 2：标签
         card = card.child(
             div()
                 .flex()
@@ -637,25 +619,7 @@ impl ReviewView {
                 .gap_2()
                 .mb_1()
                 .child(label("标签"))
-                .child(tags_row)
-                .child(
-                    div()
-                        .id(format!("rv-reset-{id}"))
-                        .px_2()
-                        .py_1()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme::BORDER())
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .child("重置")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let rec = this.cards.iter().find(|r| r.id == id);
-                            if let Some(rec) = rec.cloned() {
-                                this.reset_draft(&rec, cx);
-                            }
-                        })),
-                ),
+                .child(tags_row),
         );
 
         // 理由
@@ -693,7 +657,7 @@ impl ReviewView {
                 )
                 .child(
                     div()
-                        .id(format!("rv-keep-{id}"))
+                        .id(format!("rv-reclassify-{id}"))
                         .px_3()
                         .py_1()
                         .rounded_full()
@@ -702,10 +666,10 @@ impl ReviewView {
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .when(busy, |d| d.opacity(0.5))
-                        .child("✗ 留在收件箱")
+                        .child("↻ 重新分类")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(rec) = this.cards.iter().find(|r| r.id == id).cloned() {
-                                this.keep_card(&rec, cx);
+                                this.reclassify_card(&rec, cx);
                             }
                         })),
                 )

@@ -14,7 +14,7 @@ use crate::config::AppConfig;
 use crate::extractor;
 use crate::filer;
 use crate::openviking;
-use crate::store::{ClassifyFields, STATUS_WAITING_MODEL, Store};
+use crate::store::{ClassifyFields, STATUS_REVIEW, STATUS_WAITING_MODEL, Store};
 use crate::watcher::Detected;
 use crate::activity;
 
@@ -369,6 +369,41 @@ fn classify_and_file(
             }
         }
     }
+}
+
+/// 重新分类一条审核记录（审核页手动触发）：重新提取内容（失败回退台账摘要）、
+/// 重跑相似检索 / 目录感知 / LLM 分类，并按分流规则重新路由
+/// （高置信 + 已有目录 → 自动归档；否则更新审核字段留审核）。
+pub fn reclassify(store: &Store, cfg: &mut AppConfig, id: i64) -> Result<(), String> {
+    let rec = store
+        .get(id)?
+        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
+    if rec.status != STATUS_REVIEW {
+        return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
+    }
+    if !Path::new(&rec.source_path).exists() {
+        return Err(format!("文件已不在收件箱: {}", rec.source_name));
+    }
+    activity::record("info", "审核", &format!("手动重新分类: {}", rec.source_name));
+    let excerpt = match extractor::extract(Path::new(&rec.source_path)) {
+        Ok(result) => result.excerpt,
+        Err(e) => {
+            activity::record("warn", "审核", &format!("重新提取失败，回退台账摘要 {}: {e}", rec.source_name));
+            rec.excerpt.clone()
+        }
+    };
+    classify_and_file(
+        store,
+        cfg,
+        id,
+        &rec.source_path,
+        &rec.source_name,
+        &rec.ext,
+        rec.size,
+        excerpt.as_deref(),
+        &rec.inbox_path,
+    );
+    Ok(())
 }
 
 /// 构建 OpenViking 客户端（辅助开关关闭或未配置服务地址时返回 None）。
@@ -1383,5 +1418,50 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("only-file.txt"), "x").unwrap();
         assert_eq!(list_library_dirs(&dir.path().to_string_lossy()), None);
+    }
+
+    #[test]
+    fn reclassify_reruns_model_and_routes() {
+        // 手动重新分类：重跑模型流程；高置信 + 已有目录 → 自动归档；非审核记录报错。
+        let lib = TempDir::new().unwrap();
+        let inbox_dir = TempDir::new().unwrap();
+        let file = inbox_dir.path().join("report.txt");
+        std::fs::write(&file, "量子计算综述内容").unwrap();
+        std::fs::create_dir_all(lib.path().join("20-知识")).unwrap();
+        let (endpoint, h) = mock_model_server(&chat_response(
+            r#"{"category": "20-知识", "tags": ["量子"], "new_name": null, "summary": "综述", "confidence": 0.95, "reason": "学术综述"}"#,
+        ));
+        let mut cfg = test_cfg(&lib.path().to_string_lossy());
+        cfg.model.endpoint = endpoint;
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .insert_new(
+                &file.to_string_lossy(),
+                &inbox_dir.path().to_string_lossy(),
+                "h",
+                "txt",
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        store
+            .mark_review(
+                id,
+                &ClassifyFields {
+                    category: "旧目录",
+                    tags: &[],
+                    new_name: None,
+                    summary: "",
+                    confidence: 0.3,
+                    reason: "旧理由",
+                },
+            )
+            .unwrap();
+        reclassify(&store, &mut cfg, id).unwrap();
+        h.join().unwrap();
+        let rec = store.get(id).unwrap().unwrap();
+        assert_eq!(rec.status, STATUS_ARCHIVED);
+        assert_eq!(rec.category, "20-知识");
+        assert!(reclassify(&store, &mut cfg, id).is_err());
     }
 }

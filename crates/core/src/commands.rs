@@ -189,18 +189,14 @@ fn normalize_tags(override_tags: Option<&Vec<String>>, fallback: &[String]) -> V
     }
 }
 
-/// 留在收件箱：不移动文件，标记为 kept。
-pub fn reject_review(pipeline: &Pipeline, id: i64) -> Result<(), String> {
-    let rec = pipeline
-        .store
-        .get(id)?
-        .ok_or_else(|| format!("台账记录不存在: id={id}"))?;
-    if rec.status != STATUS_REVIEW {
-        return Err(format!("记录不在审核队列（当前状态: {}）", rec.status));
-    }
-    pipeline.store.mark_kept(id)?;
-    activity::record("info", "审核", &format!("留在收件箱: {}", rec.source_name));
-    Ok(())
+/// 手动重新分类一条审核记录：重跑模型流程并按分流规则重新路由。
+pub fn reclassify_review(pipeline: &Pipeline, id: i64) -> Result<String, String> {
+    let mut guard = pipeline
+        .cfg
+        .lock()
+        .map_err(|e| format!("配置锁竞争: {e}"))?;
+    queue::reclassify(&pipeline.store, &mut guard, id)?;
+    Ok("已重新分类".to_string())
 }
 
 /// 审核删除文件（纯逻辑，便于测试）：收件箱文件移入回收站，台账标记已删除。
