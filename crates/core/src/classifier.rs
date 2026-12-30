@@ -46,13 +46,16 @@ const MAX_ATTEMPTS: usize = 3;
 /// 注入）；None 表示不注入。
 /// `experience_folder` 为经验直投目录（v0.2.2）：Some 时提示词以归档目录
 /// 指令替代自主决策段，category 必须输出该目录（管线解析后硬覆盖）。
-/// 无经验直投时归档目录由模型自主决策：库内相似文件经验优先，
-/// 无相似参考时自拟新目录（可含子目录），目录不存在时自动创建。
+/// 无经验直投时归档目录由模型自主决策：库内现有目录与相似文件经验优先，
+/// 确需新建时才自拟目录（可含子目录），目录不存在时自动创建。
+/// `library_dirs` 为库根下现有目录的格式化参考块（v0.3.6 目录结构感知），
+/// 仅在自主决策分支注入（经验直投分支目录已定，无需参考）。
 pub fn build_prompt(
     input: &ClassifyInput,
     similar: Option<&str>,
     experience_folder: Option<&str>,
     folder_readme: Option<&str>,
+    library_dirs: Option<&str>,
 ) -> String {
     let mut p = String::new();
     p.push_str("你是一名文件分类助手。请对下面的文件进行分类，并只输出一个严格的 JSON 对象。\n\n");
@@ -68,9 +71,9 @@ pub fn build_prompt(
         }
         p.push_str("\n");
     } else {
-        // 目录自主决策：库内经验优先、模型命名补位，可自建子目录。
+        // 目录自主决策：库内现有目录与相似文件经验优先、模型命名补位，可自建子目录。
         p.push_str("## 归档目录（由你自主决定）\n");
-        p.push_str("归档目录由你自主决策：优先沿用下方「库内相似文件」所在的目录；没有可参考的相似文件时，自主命名一个简洁的目录（可含子目录），归档时目录不存在会自动创建。\n");
+        p.push_str("归档目录由你自主决策：优先沿用下方「库内现有目录」与「库内相似文件」中已有的目录；确需新建时才自主命名一个简洁的目录（可含子目录），归档时目录不存在会自动创建。\n");
         p.push_str("目录最多两级、用 / 连接，每段名称简洁（20 字以内），不得包含 \\ / : * ? \" < > | 字符。\n\n");
     }
     p.push_str("## 命名规范\n");
@@ -99,6 +102,13 @@ pub fn build_prompt(
             p.push_str(block);
         }
         None => p.push_str("\n"),
+    }
+    // 库内现有目录参考块（v0.3.6）：仅自主决策分支注入，经验直投目录已定。
+    if experience_folder.is_none() {
+        if let Some(dirs) = library_dirs {
+            p.push_str("\n");
+            p.push_str(dirs);
+        }
     }
     p.push_str("\n## 输出要求\n");
     p.push_str("只输出一个 JSON 对象，不要用 markdown 代码块，不要输出其他文字：\n");
@@ -226,18 +236,21 @@ fn apply_auth(
 /// `experience_folder` 为经验直投目录（v0.2.2），Some 时提示词强制
 /// category 输出该目录。`folder_readme` 为经验命中目录的 README 内容
 /// （v0.2.6），Some 时注入提示词辅助命名/标签/摘要。
+/// library_dirs 为库根下现有目录参考块（v0.3.6），自主决策分支注入。
 pub fn classify(
     model: &ModelConfig,
     input: &ClassifyInput,
     similar: Option<&str>,
     experience_folder: Option<&str>,
     folder_readme: Option<&str>,
+    library_dirs: Option<&str>,
 ) -> Result<ClassifyResult, String> {
     let prompt = build_prompt(
         input,
         similar,
         experience_folder,
         folder_readme,
+        library_dirs,
     );
     let client = reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -414,7 +427,7 @@ mod tests {
 
     #[test]
     fn build_prompt_contains_key_parts() {
-        let p = build_prompt(&input(Some("量子计算综述内容")), None, None, None);
+        let p = build_prompt(&input(Some("量子计算综述内容")), None, None, None, None);
         assert!(p.contains("由你自主决定"));
         assert!(p.contains("报告.txt"));
         assert!(p.contains("1234 字节"));
@@ -426,15 +439,26 @@ mod tests {
 
     #[test]
     fn build_prompt_handles_missing_excerpt() {
-        let p = build_prompt(&input(None), None, None, None);
+        let p = build_prompt(&input(None), None, None, None, None);
         assert!(p.contains("未提取到文本内容"));
     }
 
     #[test]
     fn build_prompt_experience_folder_wins_over_free_mode() {
-        let p = build_prompt(&input(Some("内容")), None, Some("量子物理"), None);
+        let p = build_prompt(&input(Some("内容")), None, Some("量子物理"), None, None);
         assert!(p.contains("库内经验决定"));
         assert!(!p.contains("由你自主决定"));
+    }
+    #[test]
+    fn build_prompt_injects_library_dirs() {
+        // v0.3.6：自主决策分支注入库内现有目录参考块；经验直投分支不注入。
+        let dirs = "## 库内现有目录\n- 健身记录\n- 20-知识\n";
+        let p = build_prompt(&input(Some("内容")), None, None, None, Some(dirs));
+        assert!(p.contains("库内现有目录"));
+        assert!(p.contains("健身记录"));
+        assert!(p.contains("优先沿用"));
+        let p2 = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None, Some(dirs));
+        assert!(!p2.contains("库内现有目录"));
     }
 
     #[test]
@@ -519,7 +543,7 @@ mod tests {
             auto_threshold: 0.85,
             max_batch: 5,
         };
-        let err = classify(&model, &input(Some("内容")), None, None, None).unwrap_err();
+        let err = classify(&model, &input(Some("内容")), None, None, None, None).unwrap_err();
         assert!(err.contains("模型请求失败"), "unexpected: {err}");
     }
 
@@ -563,7 +587,7 @@ mod tests {
     #[test]
     fn build_prompt_includes_similar_block() {
         let block = "## 库内相似文件（OpenViking 语义检索）\n- 20-知识/技术文章 | 0.87 | 综述\n归类时参考相似文件的类目保持一致。\n";
-        let with = build_prompt(&input(Some("内容")), Some(block), None, None);
+        let with = build_prompt(&input(Some("内容")), Some(block), None, None, None);
         assert!(with.contains("库内相似文件"));
         assert!(with.contains("20-知识/技术文章"));
         // 块位于内容摘要与输出要求之间（指令段的「库内相似文件」措辞不算块头）。
@@ -572,14 +596,14 @@ mod tests {
         let output_pos = with.find("输出要求").unwrap();
         assert!(excerpt_pos < block_pos && block_pos < output_pos);
         // 不注入时无块。
-        let without = build_prompt(&input(Some("内容")), None, None, None);
+        let without = build_prompt(&input(Some("内容")), None, None, None, None);
         assert!(!without.contains("## 库内相似文件"));
     }
 
     #[test]
     fn build_prompt_experience_folder_forces_category() {
         // 经验直投：归档目录指令替代自主决策段，category 必须输出经验目录。
-        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None);
+        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None, None);
         assert!(p.contains("归档目录（库内经验决定）"));
         assert!(p.contains("直接归档到目录：20-知识/技术文章"));
         assert!(p.contains("category 字段必须输出该目录路径"));
@@ -587,7 +611,7 @@ mod tests {
         // 命名规范仍在。
         assert!(p.contains("## 命名规范"));
         // 无经验时提示词为自主决策段。
-        let plain = build_prompt(&input(Some("内容")), None, None, None);
+        let plain = build_prompt(&input(Some("内容")), None, None, None, None);
         assert!(plain.contains("归档目录（由你自主决定）"));
         assert!(!plain.contains("归档目录（库内经验决定）"));
     }
@@ -595,15 +619,15 @@ mod tests {
     #[test]
     fn prompt_injects_folder_readme_for_experience() {
         // v0.2.6：经验命中后注入目标目录 README，辅助命名/标签/摘要。
-        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), Some("放技术文章与教程"));
+        let p = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), Some("放技术文章与教程"), None);
         assert!(p.contains("## 目标目录说明"));
         assert!(p.contains("目录 20-知识/技术文章 的 README"));
         assert!(p.contains("放技术文章与教程"));
         // 无 README 时不出现该段。
-        let p2 = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None);
+        let p2 = build_prompt(&input(Some("内容")), None, Some("20-知识/技术文章"), None, None);
         assert!(!p2.contains("## 目标目录说明"));
         // 非经验分支即使有 readme 也不注入（仅经验直投用）。
-        let p3 = build_prompt(&input(Some("内容")), None, None, Some("无关说明"));
+        let p3 = build_prompt(&input(Some("内容")), None, None, Some("无关说明"), None);
         assert!(!p3.contains("## 目标目录说明"));
     }
 }

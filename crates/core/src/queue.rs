@@ -86,6 +86,52 @@ pub fn category_dir(library_root: &str, category: &str) -> Result<String, String
     Ok(p.to_string_lossy().into_owned())
 }
 
+/// 扫描库根下现有目录（最多两级、只列目录名、排序、限量 100 条），
+/// 格式化为提示词「库内现有目录」参考块（v0.3.6 目录结构感知）。
+/// 库根为空、不可读或无目录时返回 None。
+pub fn list_library_dirs(root: &str) -> Option<String> {
+    let root = root.trim();
+    if root.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    collect_lib_dirs(Path::new(root), "", 1, &mut lines);
+    if lines.is_empty() {
+        return None;
+    }
+    let mut block = String::from("## 库内现有目录\n");
+    for l in &lines {
+        block.push_str(&format!("- {l}\n"));
+    }
+    block.push_str("以上为库根下现有目录（最多两级，/ 连接）。分类时优先复用这些目录，确有必要时才自主命名新目录。\n");
+    Some(block)
+}
+
+/// 递归收集目录相对路径（depth 从 1 起，> 2 停止；out 达 100 条停止）。
+fn collect_lib_dirs(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > 2 || out.len() >= 100 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for name in names {
+        let full = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        out.push(full.clone());
+        collect_lib_dirs(&dir.join(&name), &full, depth + 1, out);
+    }
+}
+
 /// 处理单个检测到的文件：大小过滤 → 稳定检测 → 哈希 → 提取 → 分类归档。
 pub fn process_item(
     item: &Detected,
@@ -218,6 +264,8 @@ fn classify_and_file(
     // LLM 分类。
     // OpenViking 语义检索：分类前检索库内相似文件（失败降级为空，不阻塞）。
     let similar_hits = ov_similar_hits(cfg, excerpt);
+    // 库内现有目录参考块（v0.3.6）：让模型感知库结构、优先复用已有目录。
+    let library_dirs = list_library_dirs(&cfg.library_root);
     // 经验直投（v0.2.2）：最高分命中且得分达标、目录合法 → 其目录即目的目录。
     let experience_folder = similar_hits
         .first()
@@ -246,6 +294,7 @@ fn classify_and_file(
         similar_block.as_deref(),
         experience_folder.as_deref(),
         folder_readme.as_deref(),
+        library_dirs.as_deref(),
     ) {
         Ok(mut result) => {
             // 经验直投硬覆盖：目录跟随库内经验（模型仍负责重命名/标签/置信度）。
@@ -1302,5 +1351,33 @@ mod tests {
         assert_eq!(sanitize_library_folder("a/./b"), None);
         assert_eq!(sanitize_library_folder("a//b"), None);
         assert_eq!(sanitize_library_folder("a/.."), None);
+    }
+
+    #[test]
+    fn list_library_dirs_formats_two_level_tree() {
+        // v0.3.6：扫库根两级目录树，排序输出参考块；文件不计入。
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("20-知识/技术文章")).unwrap();
+        std::fs::create_dir_all(dir.path().join("10-项目")).unwrap();
+        std::fs::write(dir.path().join("10-项目/notes.txt"), "x").unwrap();
+        std::fs::create_dir_all(dir.path().join("20-知识/技术文章/深层")).unwrap();
+        let block = list_library_dirs(&dir.path().to_string_lossy()).unwrap();
+        assert!(block.contains("## 库内现有目录"));
+        assert!(block.contains("- 10-项目\n"));
+        assert!(block.contains("- 20-知识\n"));
+        assert!(block.contains("- 20-知识/技术文章\n"));
+        assert!(!block.contains("notes.txt"));
+        assert!(!block.contains("深层")); // 超过两级不列
+        assert!(block.contains("优先复用"));
+    }
+
+    #[test]
+    fn list_library_dirs_empty_cases() {
+        // 空库根 / 无目录 → None。
+        assert_eq!(list_library_dirs(""), None);
+        assert_eq!(list_library_dirs("   "), None);
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("only-file.txt"), "x").unwrap();
+        assert_eq!(list_library_dirs(&dir.path().to_string_lossy()), None);
     }
 }
