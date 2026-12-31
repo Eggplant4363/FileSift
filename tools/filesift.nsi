@@ -2,16 +2,16 @@
 ; Usage: makensis tools\filesift.nsi   (silent: /S /D=<dir>)
 Unicode true
 Name "FileSift"
-OutFile "..\dist\FileSift_0.3.9_x64-setup.exe"
+OutFile "..\dist\FileSift_0.3.10_x64-setup.exe"
 InstallDir "$PROGRAMFILES64\FileSift"
 InstallDirRegKey HKLM "Software\FileSift" "InstallDir"
 SetCompressor /SOLID lzma
 CRCCheck on
 
-VIProductVersion "0.3.9.0"
+VIProductVersion "0.3.10.0"
 VIAddVersionKey "ProductName" "FileSift"
 VIAddVersionKey "FileDescription" "FileSift installer"
-VIAddVersionKey "FileVersion" "0.3.9.0"
+VIAddVersionKey "FileVersion" "0.3.10.0"
 
 Icon "..\crates\app\assets\app.ico"
 
@@ -29,7 +29,7 @@ Section "Install"
   WriteRegStr HKLM "Software\FileSift" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\FileSift" "DisplayName" "FileSift"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\FileSift" "UninstallString" "$INSTDIR\uninstall.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\FileSift" "DisplayVersion" "0.3.9"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\FileSift" "DisplayVersion" "0.3.10"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 SectionEnd
 
