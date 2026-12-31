@@ -57,7 +57,7 @@ impl ReviewView {
         let shortcut_sub = cx.observe_keystrokes(
             |this, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>| {
                 let key = event.keystroke.key.as_str();
-                if !matches!(key, "enter" | "escape" | "delete") {
+                if !matches!(key, "enter" | "escape" | "delete" | "r") {
                     return;
                 }
                 this.on_shortcut(key, window, cx);
