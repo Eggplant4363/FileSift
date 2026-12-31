@@ -404,6 +404,8 @@ impl SettingsView {
                                 // 通知 AppState：顶栏「库根已配置/监视 N 个」随保存即时刷新。
                                 cx.notify();
                             });
+                            // 开机自启随保存即时生效（HKCU Run 键登记/移除）。
+                            crate::autostart::apply(this.draft.autostart);
                             this.show_toast(false, "设置已保存".into(), cx);
                         }
                         Err(e) => this.show_toast(true, e, cx),
@@ -558,9 +560,24 @@ impl Render for SettingsView {
                         }),
                     )),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mt_2()
+                    .child(label("开机自启"))
+                    .child(toggle(
+                        self.draft.autostart,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.draft.autostart = !this.draft.autostart;
+                        }),
+                    )),
+            )
             .child(hint(
                 "软件将监视这些文件夹中的新文件并自动分类归档。开启「扫描已有文件」后，收件箱中已存在的 \
-                 文件也会在监视启动或保存设置时入队处理（台账去重，不会重复归档）。",
+                 文件也会在监视启动或保存设置时入队处理（台账去重，不会重复归档）。「开机自启」把 FileSift \
+                 登记进系统启动项，保证监视常驻。",
             ));
         root = root.child(self.render_card("监视收件箱", inbox_body));
 

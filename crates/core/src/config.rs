@@ -184,6 +184,9 @@ pub struct AppConfig {
     /// 关闭（默认）只处理监视启动后新出现的文件。
     #[serde(default)]
     pub scan_existing: bool,
+    /// 开机自启（Windows HKCU Run 键登记当前 exe）：保证监视收件箱常驻。
+    #[serde(default = "default_true")]
+    pub autostart: bool,
     /// 暗色模式（顶栏切换，持久化于配置文件）。
     #[serde(default)]
     pub dark_mode: bool,
@@ -197,6 +200,7 @@ impl Default for AppConfig {
             model: ModelConfig::default(),
             openviking: OpenVikingConfig::default(),
             scan_existing: false,
+            autostart: true,
             dark_mode: false,
         }
     }
@@ -387,6 +391,7 @@ mod tests {
         // 默认值：不扫描已有文件、语义辅助开启。
         let cfg = AppConfig::default();
         assert!(!cfg.scan_existing);
+        assert!(cfg.autostart);
         assert!(cfg.openviking.assist_classification);
         // 旧配置（字段缺失）→ 取默认值；已下线的 auto_create_categories 等未知字段被忽略。
         let parsed: AppConfig = serde_json::from_str(r#"{"library_root": "D:/库"}"#).unwrap();
@@ -400,9 +405,11 @@ mod tests {
         // 显式值往返。
         let mut cfg2 = AppConfig::default();
         cfg2.scan_existing = true;
+        cfg2.autostart = false;
         let text = serde_json::to_string(&cfg2).unwrap();
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert!(back.scan_existing);
+        assert!(!back.autostart);
     }
 
     #[test]

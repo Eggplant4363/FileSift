@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod state;
+mod autostart;
 mod theme;
 mod text_input;
 mod views;
@@ -565,8 +566,11 @@ mod winpatch {
     }
 }
 
-fn main() {    init_logging();
+fn main() {
+    init_logging();
     let (pipeline, config) = filesift_core::init();
+    // 开机自启登记（HKCU Run 键）：保证监视收件箱常驻。
+    autostart::apply(config.autostart);
     let pipeline = std::sync::Arc::new(pipeline);
     theme::set_dark(config.dark_mode);
     application().run(|cx: &mut App| {
