@@ -220,10 +220,12 @@ impl SettingsView {
                                 let id = this.next_id;
                                 this.next_id += 1;
                                 this.inbox_ids.push(id);
-                                this.inputs.insert(
-                                    id.to_string(),
-                                    cx.new(|inner_cx| TextInput::new("文件夹路径".into(), Rc::new(|_| {}), inner_cx)),
-                                );
+                                let input = cx.new(|inner_cx| {
+                                    TextInput::new("文件夹路径".into(), Rc::new(|_| {}), inner_cx)
+                                });
+                                this.inputs.insert(id.to_string(), input.clone());
+                                // 所选目录直接填入路径输入框，避免新增行显示空路径。
+                                input.update(cx, |i, cx| i.set_value(dir.into(), cx));
                             } else {
                                 this.draft.library_root = dir.clone();
                                 if let Some(e) = this.inputs.get("library_root").cloned() {
