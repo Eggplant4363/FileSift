@@ -1,6 +1,6 @@
 [package]
 name = "filesift-gpui"
-version = "0.3.10"
+version = "0.3.11"
 description = "大模型驱动的文件分类归档助手——GPUI 前端"
 authors = ["orris"]
 edition = "2024"
